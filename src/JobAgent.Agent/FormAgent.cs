@@ -393,8 +393,12 @@ public partial class FormAgent(
 
     private async Task NextAsync(PageView view, CancellationToken ct)
     {
+        // The page is read again, because the numbers of its controls change when a site replaces the upload box.
+        var now = await ReadAsync(ct);
+        if (Moved(view, now)) return;
+        if (now.NextRef is null) throw new AgentStopException("The Next button is gone, so the agent stopped.");
         // Some sites reuse one button for Next and Submit, so its text is checked again just before the click.
-        var button = At(view.NextRef!);
+        var button = At(now.NextRef);
         if (!NextText().IsMatch(await button.InnerTextAsync())) throw new AgentStopException("The Next button changed, so it was not clicked.");
         await button.ClickAsync();
         if (!await WaitAsync(v => Moved(view, v), PageTimeout, ct))

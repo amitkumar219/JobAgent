@@ -78,7 +78,7 @@ function wire() {
     document.body.append(li)
   }
   const file = document.getElementById('resume')
-  if (file) file.onchange = () => { const name = file.files[0].name; setTimeout(() => { answers.resume = name; file.parentElement.innerHTML = `<div data-automation-id="file-upload-item">${name}</div>` }, 600) }
+  if (file) file.onchange = () => { const name = file.files[0].name; setTimeout(() => { answers.resume = name; file.parentElement.innerHTML = `<div data-automation-id="file-upload-item">${name}</div>` }, query.has('quick') ? 50 : 600) }
 }
 const autofill = () => page(2, 'Autofill with Resume', '<div><input id="resume" type="file" data-automation-id="file-upload-input-ref"></div>', information, 'Continue')
 const information = () => page(3, 'My Information',

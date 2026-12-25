@@ -140,7 +140,7 @@ public sealed class JobSearchTests : HttpMessageHandler, IAsyncLifetime
     public async Task InitializeAsync()
     {
         _db = new JobAgentDb(new DbContextOptionsBuilder<JobAgentDb>().UseSqlServer(
-            $@"Server=(localdb)\MSSQLLocalDB;Database=JobAgentTest_{_id};Integrated Security=true;TrustServerCertificate=true").Options);
+            $@"Server=(localdb)\JobAgent;Database=JobAgentTest_{_id};Integrated Security=true;TrustServerCertificate=true").Options);
         await _db.Database.MigrateAsync();
         await _db.Sources.Where(s => s.Token != "groww" && s.Token != "cred").ExecuteDeleteAsync();
         _secrets = new WindowsSecretStore($"JobAgentTest_{_id}:");

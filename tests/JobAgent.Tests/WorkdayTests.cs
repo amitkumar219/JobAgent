@@ -156,6 +156,15 @@ public sealed class WorkdayTests : AgentTestBase
     }
 
     [Fact]
+    public async Task Finds_the_next_button_again_after_the_upload_box_disappears()
+    {
+        await SaveLogin(null);
+        await (await Start()).RunAsync(Job("quick=1"));
+        Assert.Equal(AgentStatus.ReadyForReview, _log.Last().Status);
+        Assert.Equal("dummy.pdf", await Log<string>("answers.resume"));
+    }
+
+    [Fact]
     public async Task An_empty_page_gives_a_clear_reason()
     {
         await _page.RouteAsync("**/empty", r => r.FulfillAsync(new() { ContentType = "text/html", Body = "<p></p>" }));

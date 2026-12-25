@@ -16,7 +16,7 @@ public sealed class VaultTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         _db = new JobAgentDb(new DbContextOptionsBuilder<JobAgentDb>().UseSqlServer(
-            $@"Server=(localdb)\MSSQLLocalDB;Database=JobAgentTest_{_id};Integrated Security=true;TrustServerCertificate=true").Options);
+            $@"Server=(localdb)\JobAgent;Database=JobAgentTest_{_id};Integrated Security=true;TrustServerCertificate=true").Options);
         await _db.Database.MigrateAsync();
         _secrets = new WindowsSecretStore($"JobAgentTest_{_id}:");
         _vault = new VaultService(_db, _secrets, TimeProvider.System);
