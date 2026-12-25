@@ -34,6 +34,29 @@
   const plain = (label) => clean(label.replace(/[*✱]/g, ''))
   const starred = (label) => /[*✱]/.test(label)
 
+  // Work history and education: a named group with an Add button and one numbered panel for each job or degree.
+  const automation = { work: /^workExperience(-\d+|Section)$/, education: /^education(-\d+|Section)$/ }
+  const groupNames = { work: /^(work experience|work history|employment history)( \d+)?$/i, education: /^education( \d+)?$/i }
+  const kindOf = (e) => {
+    const name = plain(byIds(e.getAttribute('aria-labelledby')) || clean(e.getAttribute('aria-label')) || labelText(e.querySelector(':scope > legend')))
+    const kind = Object.keys(groupNames).find((k) => groupNames[k].test(name) || automation[k].test(id(e)))
+    return kind && { kind, panel: /\d$/.test(name) || /-\d+$/.test(id(e)) }
+  }
+  const groupsOf = shown('[role=group],fieldset,[data-automation-id^="workExperience"],[data-automation-id^="education"]').map((e) => ({ e, ...kindOf(e) })).filter((g) => g.kind)
+  const sectionList = ['work', 'education'].map((kind) => {
+    const box = groupsOf.find((g) => g.kind === kind && !g.panel)?.e
+    // One panel can match twice, as a group and as a box with its own name, so only the outer one counts.
+    const found = groupsOf.filter((g) => g.kind === kind && g.panel && box?.contains(g.e)).map((g) => g.e)
+    return { kind, box, panels: found.filter((p) => !found.some((o) => o !== p && o.contains(p))) }
+  }).filter((s) => s.box)
+  const placeOf = (e) => {
+    for (const s of sectionList) {
+      const panel = s.panels.findIndex((p) => p.contains(e))
+      if (panel >= 0) return { section: s.kind, panel }
+    }
+    return {}
+  }
+
   let next = 0
   const mark = (e) => {
     e.setAttribute('data-jobagent', String(next))
@@ -44,7 +67,9 @@
   const fields = []
   const add = (e, kind, label, extra) => {
     const required = e.required || e.getAttribute('aria-required') === 'true' || starred(label) || starredByStyle(e)
-    fields.push({ ref: mark(e), kind, id: id(e), key: e.id || e.name || label, label: plain(label), required, options: [], ...extra })
+    const at = placeOf(e)
+    const key = (at.section ? `${at.section}${at.panel}:` : '') + (e.id || e.name || label)
+    fields.push({ ref: mark(e), kind, id: id(e), key, label: plain(label), required, options: [], ...at, ...extra })
   }
   const skip = ['hidden', 'submit', 'button', 'password', 'image', 'reset', 'radio']
   for (const e of all('input,select,textarea')) {
@@ -57,7 +82,17 @@
       const group = e.closest('fieldset,.application-question')
       const boxes = group ? [...group.querySelectorAll('input[type=checkbox]')].filter(visible) : []
       if (boxes.length < 2) add(e, 'checkbox', labelOf(e), { filled: e.checked })
-      else if (boxes[0] === e) add(e, 'checkbox', labelText(group.querySelector('legend')) || labelOf(e), { filled: boxes.some((b) => b.checked) })
+      else if (boxes[0] === e) {
+        add(e, 'checkbox', labelText(group.querySelector('legend')) || labelOf(e), { filled: boxes.some((b) => b.checked), options: boxes.map(ownLabel) })
+        const field = fields[fields.length - 1]
+        field.optionRefs = boxes.map(mark)
+        field.ref = field.optionRefs[0]
+      }
+    } else if (/^dateSection(Month|Day|Year)-input$/.test(id(e))) {
+      // Workday dates have a small box for the month and one for the year.
+      const part = id(e).match(/Month|Day|Year/)[0].toLowerCase()
+      const label = labelText(wrapper(e)?.querySelector('label,legend'))
+      add(e, 'date', `${label} ${part}`, { filled: clean(e.value) !== '' })
     } else if (e.type === 'file') {
       const group = e.closest('[role=group]')
       const label = question(e) || byIds(group?.getAttribute('aria-labelledby')) || ownLabel(e)
@@ -88,7 +123,7 @@
     const label = labelText(group?.querySelector('legend')) || byIds(group?.getAttribute('aria-labelledby')) || clean(group?.getAttribute('aria-label')) || question(radios[0])
     const options = radios.map(ownLabel)
     fields.push({
-      ref: '', kind: 'radio', id: '', key: radios[0].name, label: plain(label), options, optionRefs: radios.map(mark),
+      ...placeOf(radios[0]), ref: '', kind: 'radio', id: '', key: radios[0].name, label: plain(label), options, optionRefs: radios.map(mark),
       required: starred(label) || starredByStyle(radios[0]) || radios.some((r) => r.required), filled: radios.some((r) => r.checked),
     })
   }
@@ -121,12 +156,19 @@
     all('[name="g-recaptcha-response"],[name="h-captcha-response"],[name="cf-turnstile-response"]').length > 0
   // On Workday the main heading is the job title on every page, so the active step names the page.
   const step = clean(shown('[data-automation-id="progressBarActiveStep"]')[0]?.innerText).replace(/^.*?step \d+ of \d+\s*/i, '')
+  const sections = sectionList.map((s) => {
+    const add = shown('button,[role=button]').find((b) => s.box.contains(b) && !s.panels.some((p) => p.contains(b)) && !b.disabled &&
+      (/^add([- ]button| another)?$/i.test(id(b)) || /^add( another)?$/i.test(clean(b.innerText))))
+    return { kind: s.kind, panels: s.panels.length, addRef: add ? mark(add) : null }
+  })
   const headings = (selector) => shown(selector).filter((h) => id(h) !== 'jobTitleHeading')
 
   return JSON.stringify({
     title: step || (all('.ashby-application-form-container').length && clean(shown('h1')[0]?.textContent)) || clean(headings('main h2, h2')[0]?.textContent ?? headings('h1')[0]?.textContent),
+    pageTitle: clean(document.title),
     address: location.href,
     fields,
+    sections,
     securityCheck,
     botCheck,
     error: clean(shown('[data-automation-id="errorMessage"],[role=alert]').map((e) => e.innerText).join(' ')),

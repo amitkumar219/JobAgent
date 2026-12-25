@@ -32,6 +32,16 @@ public class AgentSettings
     public bool AutoSubmit { get; set; }
     public int MinMatchScore { get; set; } = 85;
     public int DailyLimit { get; set; } = 10;
+    /// <summary>Salary, legal and personal answers saved for the exact question do not stop automatic submit.</summary>
+    public bool TrustSavedAnswers { get; set; }
+    /// <summary>Put new jobs that reach the minimum match in the queue.</summary>
+    public bool AutoQueue { get; set; }
+    /// <summary>Ask Claude for a resume draft for each queued job. Every draft costs money.</summary>
+    public bool AutoTailor { get; set; }
+    /// <summary>Approve drafts without the user, keeping the user's own wording wherever the draft has new words.</summary>
+    public bool AutoApprove { get; set; }
+    /// <summary>Open the queued applications one after another.</summary>
+    public bool RunQueue { get; set; }
 }
 
 public class ActivityEntry

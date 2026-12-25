@@ -5,7 +5,7 @@ namespace JobAgent.Infrastructure;
 
 public record DecisionRequest(
     string? JobUrl, int MatchScore, bool ResumeApproved, int UnansweredQuestions,
-    bool HasSalaryOrLegalQuestion, bool HasSecurityCheck);
+    bool HasSalaryOrLegalQuestion, bool HasSecurityCheck, bool SensitiveAnswersSaved = false);
 
 /// <summary>Combines what the agent sees on the page with facts only the database can confirm.</summary>
 public class DecisionService(JobAgentDb db, TimeProvider clock)
@@ -24,11 +24,14 @@ public class DecisionService(JobAgentDb db, TimeProvider clock)
         {
             CompanyApproved = startedByUser || await db.Accounts.AnyAsync(a => a.Site == site, ct),
             AlreadyApplied = await db.Applications.AnyAsync(a => a.JobKey == key, ct),
-            SubmittedToday = await db.Applications.CountAsync(a => a.ByAgent && a.SubmittedAt >= midnight, ct),
+            // A pressed Submit counts even when the site did not confirm it.
+            SubmittedToday = await db.Applications.CountAsync(a => a.ByAgent && a.SubmittedAt >= midnight, ct)
+                + await db.Jobs.CountAsync(j => j.SubmitPressedAt >= midnight, ct),
             MatchScore = request.MatchScore,
             ResumeApproved = request.ResumeApproved,
             UnansweredQuestions = request.UnansweredQuestions,
             HasSalaryOrLegalQuestion = request.HasSalaryOrLegalQuestion,
+            SensitiveAnswersSaved = request.SensitiveAnswersSaved,
             HasSecurityCheck = request.HasSecurityCheck,
         };
         return ApplyRules.Decide(facts, await db.Settings.AsNoTracking().SingleAsync(ct));

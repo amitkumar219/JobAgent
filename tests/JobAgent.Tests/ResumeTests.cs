@@ -299,6 +299,95 @@ public sealed class ResumeServiceTests : HttpMessageHandler, IAsyncLifetime
     }
 
     [Fact]
+    public async Task Own_wording_and_skills_are_used_in_word_and_pdf()
+    {
+        var view = (await _service.CreateAsync(_job))!.Tailored!;
+        var first = view.Draft.Sections[0].Entries[0].Bullets[0];
+        await Assert.ThrowsAsync<UserInputException>(() => _service.ApproveAsync(view.Id, [], edited: new() { [first.Id] = new string('x', 1001) }));
+        var printer = new JobAgent.Agent.ChromePdfPrinter();
+        await Assert.ThrowsAsync<UserInputException>(() => _service.PdfAsync(view.Id, printer));
+
+        await _service.ApproveAsync(view.Id, [], edited: new() { [first.Id] = "Ran <b>billing</b> for 41 branches" }, skills: ["C#", " Typed Skill ", "c#", ""]);
+        var word = (await _service.FileAsync(view.Id))!.Value;
+        var pdf = (await _service.PdfAsync(view.Id, printer))!.Value;
+        Assert.Equal("asha-verma-paytm-backend-engineer.pdf", pdf.Name);
+        foreach (var text in new[] { ResumeFiles.ReadText(word.Name, word.File), ResumeFiles.ReadText(pdf.Name, pdf.File) })
+        {
+            Assert.Contains("Ran <b>billing</b> for 41 branches", text);
+            Assert.Contains("C#, Typed Skill", text);
+            Assert.DoesNotContain("Built C# billing APIs for 40 branches", text);
+        }
+    }
+
+    [Fact]
+    public async Task Free_ats_check_sends_nothing()
+    {
+        _writer.DeleteKey();
+        var check = (await _service.CheckAsync(_job))!;
+        Assert.Contains("Kubernetes", check.Missing);
+        Assert.Contains("SQL", check.Found);
+        Assert.InRange(check.Score!.Value, 1, 99);
+        Assert.Null(await _service.CheckAsync(999));
+        Assert.Empty(_requests);
+    }
+
+    [Fact]
+    public async Task Queue_does_only_what_the_user_turned_on()
+    {
+        var decisions = new DecisionService(_db, TimeProvider.System);
+        var applying = new ApplyService(_db, decisions, _service, new VaultService(_db, _secrets, TimeProvider.System));
+        var queue = new QueueService(_db, applying, _service, _writer, TimeProvider.System);
+        async Task<QueueItem> Only() { _db.ChangeTracker.Clear(); return Assert.Single(await queue.ListAsync()); }
+        await _db.Jobs.ExecuteUpdateAsync(j => j.SetProperty(x => x.Score, 90));
+
+        // Everything is off at first.
+        Assert.Equal(0, await queue.AddMatchesAsync());
+        await queue.AddAsync(_job);
+        Assert.Null(await queue.PrepareAsync());
+        Assert.Empty(_requests);
+        Assert.Equal(QueueStep.Ready, (await Only()).Step);
+
+        // A removed job does not come back by itself.
+        await queue.RemoveAsync(_job);
+        await _db.Settings.ExecuteUpdateAsync(s => s.SetProperty(x => x.AutoQueue, true).SetProperty(x => x.AutoTailor, true));
+        Assert.Equal(0, await queue.AddMatchesAsync());
+        await _db.Jobs.ExecuteUpdateAsync(j => j.SetProperty(x => x.Queue, QueueState.None).SetProperty(x => x.Score, 84));
+        Assert.Equal(0, await queue.AddMatchesAsync());
+        await _db.Jobs.ExecuteUpdateAsync(j => j.SetProperty(x => x.Score, 90));
+        Assert.Equal(1, await queue.AddMatchesAsync());
+        Assert.Equal(QueueStep.NeedsResume, (await Only()).Step);
+        Assert.Null(await queue.NextReadyAsync());
+
+        // A failure is reported and not paid for again and again.
+        _status = HttpStatusCode.Unauthorized;
+        var good = _reply;
+        _reply = """{"type":"error","error":{"type":"authentication_error","message":"bad"}}""";
+        Assert.Contains("did not accept", await queue.PrepareAsync());
+        var tries = _requests.Count;
+        Assert.Null(await queue.PrepareAsync());
+        Assert.Equal(tries, _requests.Count);
+        Assert.Contains("did not accept", (await Only()).Note);
+
+        // Drafts wait for approval until that is turned on too. Then doubtful lines keep the user's words.
+        (_status, _reply) = (HttpStatusCode.OK, good);
+        await queue.AddAsync(_job);
+        Assert.Null(await queue.PrepareAsync());
+        Assert.Equal(QueueStep.NeedsApproval, (await Only()).Step);
+        await _db.Settings.ExecuteUpdateAsync(s => s.SetProperty(x => x.AutoApprove, true));
+        await queue.PrepareAsync();
+        Assert.Equal(_job, await queue.NextReadyAsync());
+        var draft = (await _service.GetAsync(_job))!.Tailored!.Draft;
+        Assert.All(ResumeChecker.Texts(draft).Where(t => t.Note is not null || t.NewWords.Count > 0), t => Assert.True(t.UseOriginal));
+
+        // A pressed Submit without a confirmation counts for the daily limit, and that job is not opened again.
+        _db.Jobs.Add(new Job { SourceId = 1, ExternalId = "2", Title = "Other", Location = "", Url = "https://jobs.lever.co/x/2", Description = "", SubmitPressedAt = DateTimeOffset.Now });
+        await _db.SaveChangesAsync();
+        await _db.Settings.ExecuteUpdateAsync(s => s.SetProperty(x => x.DailyLimit, 1));
+        Assert.Equal(QueueStep.Blocked, (await Only()).Step);
+        Assert.Null(await queue.NextReadyAsync());
+    }
+
+    [Fact]
     public async Task Workday_jobs_need_an_approved_account()
     {
         var applying = new ApplyService(_db, new DecisionService(_db, TimeProvider.System), _service, new VaultService(_db, _secrets, TimeProvider.System));

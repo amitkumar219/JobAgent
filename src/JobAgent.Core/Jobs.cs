@@ -1,7 +1,9 @@
 namespace JobAgent.Core;
 
-public enum FeedType { Greenhouse, Lever, Workday, Ashby, SmartRecruiters }
+public enum FeedType { Greenhouse, Lever, Workday, Ashby, SmartRecruiters, LeverEu, GreenhouseEu, Oracle, Amazon, Website, Manual }
 public enum JobStatus { New, Saved, Applied, Hidden }
+/// <summary>Removed and Failed jobs are not added again by themselves.</summary>
+public enum QueueState { None, Queued, Failed, Removed }
 
 /// <summary>A company whose public job feed is checked.</summary>
 public class JobSource
@@ -35,6 +37,10 @@ public class Job
     public DateTimeOffset? AlertedAt { get; set; }
     /// <summary>Set when the agent pressed Submit and cleared with the next status change, so a job is never sent twice.</summary>
     public DateTimeOffset? SubmitPressedAt { get; set; }
+    public QueueState Queue { get; set; }
+    public DateTimeOffset? QueuedAt { get; set; }
+    /// <summary>Why the job is waiting or why it was not finished.</summary>
+    public string QueueNote { get; set; } = "";
 }
 
 /// <summary>What the user is looking for. Lists are separated by commas.</summary>

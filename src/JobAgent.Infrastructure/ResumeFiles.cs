@@ -1,3 +1,5 @@
+using System.Net;
+using System.Text;
 using DocumentFormat.OpenXml;
 using DocumentFormat.OpenXml.Packaging;
 using DocumentFormat.OpenXml.Wordprocessing;
@@ -76,7 +78,7 @@ public static class ResumeFiles
                 {
                     body.Append(Line(entry.Title, "Heading2"));
                     if (entry.Details.Length > 0) body.Append(Line(entry.Details));
-                    foreach (var bullet in entry.Bullets) body.Append(Line(bullet.Final, bullet: true));
+                    foreach (var bullet in entry.Bullets.Where(b => b.Final.Length > 0)) body.Append(Line(bullet.Final, bullet: true));
                 }
             }
             body.Append(new SectionProperties(
@@ -85,6 +87,30 @@ public static class ResumeFiles
             main.Document = new Document(body);
         }
         return stream.ToArray();
+    }
+
+    /// <summary>The same layout as the Word file, as a page that is printed to PDF.</summary>
+    public static string WriteHtml(string name, string contact, ResumeDraft draft)
+    {
+        static string E(string text) => WebUtility.HtmlEncode(text);
+        var html = new StringBuilder("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>").Append(E(name)).Append("</title><style>")
+            .Append("body{font:10.5pt/1.35 Calibri,'Segoe UI',sans-serif;margin:0;color:#000}h1{font-size:18pt;margin:0}h2{font-size:12.5pt;margin:11pt 0 2pt}h3{font-size:10.5pt;margin:6pt 0 2pt}")
+            .Append("p{margin:0 0 2pt}ul{margin:0;padding-left:16pt}li{margin:0 0 2pt}h2,h3{break-after:avoid}li{break-inside:avoid}</style></head><body>")
+            .Append($"<h1>{E(name)}</h1><p>{E(contact)}</p>");
+        if (draft.Summary is { Final.Length: > 0 } summary) html.Append($"<h2>Summary</h2><p>{E(summary.Final)}</p>");
+        if (draft.Skills.Count > 0) html.Append($"<h2>Skills</h2><p>{E(string.Join(", ", draft.Skills))}</p>");
+        foreach (var section in draft.Sections)
+        {
+            html.Append($"<h2>{E(section.Heading)}</h2>");
+            foreach (var entry in section.Entries)
+            {
+                html.Append($"<h3>{E(entry.Title)}</h3>");
+                if (entry.Details.Length > 0) html.Append($"<p>{E(entry.Details)}</p>");
+                var bullets = entry.Bullets.Where(b => b.Final.Length > 0).ToList();
+                if (bullets.Count > 0) html.Append("<ul>").AppendJoin("", bullets.Select(b => $"<li>{E(b.Final)}</li>")).Append("</ul>");
+            }
+        }
+        return html.Append("</body></html>").ToString();
     }
 
     private static Style Style(string id, string name, int size, int before, int outline) => new(

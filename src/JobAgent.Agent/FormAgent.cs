@@ -8,7 +8,8 @@ namespace JobAgent.Agent;
 
 public enum AgentStatus { Idle, Running, NeedsYou, ReadyForReview, Submitted, Stopped }
 public enum FieldStatus { Filled, AlreadyFilled, NeedsYou, LeftEmpty }
-public record FieldResult(string Page, string Label, FieldStatus Status);
+/// <param name="Kind">How the question is answered, or empty when an answer cannot be saved for it.</param>
+public record FieldResult(string Page, string Label, FieldStatus Status, string Kind = "", IReadOnlyList<string>? Options = null);
 
 public interface IAgentProgress
 {
@@ -20,11 +21,14 @@ public interface IAgentProgress
 
 /// <param name="Unanswered">Required fields that are still empty.</param>
 /// <param name="Sensitive">A salary, legal or personal question was answered by the agent or is on the last page.</param>
+/// <param name="SensitiveSaved">Every such question got the answer that the user saved for exactly that question.</param>
 /// <param name="RobotCheck">The page checks for robots, also when that only happens on sending.</param>
-public record FormFacts(int Unanswered, bool Sensitive, bool RobotCheck);
+public record FormFacts(int Unanswered, bool Sensitive, bool RobotCheck, bool SensitiveSaved = false);
 
 /// <summary>A safe, readable reason why the agent stopped.</summary>
 public class AgentStopException(string message) : Exception(message);
+/// <summary>The user did not answer in time.</summary>
+public class AgentTimeoutException() : AgentStopException("The agent waited too long and stopped.");
 
 /// <summary>
 /// Signs in, or creates the account the user approved, and fills an application. It then leaves the form open for the user
@@ -34,11 +38,21 @@ public partial class FormAgent(
     IPage page, VaultService vault, UserProfile profile, IReadOnlyList<SavedAnswer> answers, IAgentProgress progress)
 {
     private const int MaxSteps = 40;
+    private const int MaxHelp = 10;
+    private const int MaxQuestion = 400;
     private static readonly string Reader = ReadScript();
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private string _site = "";
     private string _jobUrl = "";
+    private IReadOnlyList<SavedAnswer> _answers = answers;
     private bool _sensitive;
+    /// <summary>Pages with a sensitive answer that did not come from the user's saved answers.</summary>
+    private readonly HashSet<string> _unsaved = [];
+    private readonly HashSet<string> _byAgent = [];
+    private readonly HashSet<string> _addedHistory = [];
+    /// <summary>The personal page that the user said is complete.</summary>
+    private string _checkedPage = "";
+    private DateTime _pressedAt;
     private bool _signedIn;
     private bool _created;
     private bool _creating;
@@ -46,6 +60,14 @@ public partial class FormAgent(
     private int _switches;
 
     public bool AllowSignIn { get; init; } = true;
+    /// <summary>The form is not known. The user opens it, and the agent fills in the page that the user confirmed.</summary>
+    public bool Assisted { get; init; }
+    /// <summary>The user allows personal pages to be passed when every question on them has a saved answer.</summary>
+    public bool TrustSavedAnswers { get; init; }
+    /// <summary>Gets the answers again before each page, because the user can save new ones while the agent waits.</summary>
+    public Func<CancellationToken, Task<IReadOnlyList<SavedAnswer>>>? ReloadAnswers { get; init; }
+    /// <summary>How long a confirmation may take after the agent pressed Submit, before the user is asked to look.</summary>
+    public TimeSpan ConfirmTimeout { get; init; } = TimeSpan.FromSeconds(30);
     /// <summary>Applies the user's rules to the finished form. Without it, nothing is ever submitted.</summary>
     public Func<FormFacts, CancellationToken, Task<ApplyDecision>>? Decide { get; init; }
     /// <summary>Runs just before the agent presses Submit.</summary>
@@ -61,8 +83,58 @@ public partial class FormAgent(
         page.SetDefaultTimeout((float)PageTimeout.TotalMilliseconds);
         progress.Report(AgentStatus.Running, "Opening the job page.");
         await OpenAsync();
-        await WaitAsync(v => v.Known, PageTimeout, ct);
+        if (!Assisted)
+        {
+            await WaitAsync(v => v.Known, PageTimeout, ct);
+            await StepsAsync(ct);
+            return;
+        }
+        await AskForFormAsync("Please open the application form in Chrome. Sign in or create an account there if the site asks for it. Then click Continue here.", ct);
+        for (var asked = 0; ; asked++)
+        {
+            try
+            {
+                await StepsAsync(ct);
+                return;
+            }
+            catch (AgentStopException ex) when (ex is not AgentTimeoutException && asked < MaxHelp && page.Context.Pages.Any(p => !p.IsClosed))
+            {
+                await AskForFormAsync($"{ex.Message} Please go to the page with the form in Chrome, then click Continue here.", ct);
+            }
+        }
+    }
 
+    private async Task AskForFormAsync(string message, CancellationToken ct)
+    {
+        progress.TakeContinue();
+        progress.Report(AgentStatus.NeedsYou, message);
+        var until = DateTime.UtcNow + UserTimeout;
+        while (!progress.TakeContinue())
+        {
+            if (page.Context.Pages.All(p => p.IsClosed)) throw new AgentStopException("The browser was closed.");
+            if (DateTime.UtcNow >= until) throw new AgentTimeoutException();
+            await Task.Delay(300, ct);
+        }
+        progress.Report(AgentStatus.Running, "Thank you. Continuing.");
+        await UseShownPageAsync();
+    }
+
+    /// <summary>Works on the tab the user is looking at. Clicking Continue confirms that its site is the right one.</summary>
+    private async Task UseShownPageAsync()
+    {
+        foreach (var tab in page.Context.Pages.Where(p => !p.IsClosed).Reverse())
+        {
+            try { if (!await tab.EvaluateAsync<bool>("() => document.visibilityState === 'visible'")) continue; }
+            catch (PlaywrightException) { continue; }
+            page = tab;
+            break;
+        }
+        page.SetDefaultTimeout((float)PageTimeout.TotalMilliseconds);
+        if (!SiteAddress.TryGetSite(page.Url, out _site)) throw new AgentStopException("This page has no safe address.");
+    }
+
+    private async Task StepsAsync(CancellationToken ct)
+    {
         for (var step = 0; step < MaxSteps; step++)
         {
             ct.ThrowIfCancellationRequested();
@@ -82,7 +154,7 @@ public partial class FormAgent(
                 if (!AllowSignIn) throw new AgentStopException("This form asks for a login, which the agent does not use here.");
                 await AccountAsync(view, ct);
             }
-            else if (view.NextRef is null && !view.HasSubmit)
+            else if (view.NextRef is null && !view.HasSubmit && !(Assisted && view.Fields.Count > 0))
             {
                 throw new AgentStopException(view.Title.Length == 0
                     ? "The page stayed empty. Some sites refuse visitors for a while after many visits. Please try again later."
@@ -90,7 +162,7 @@ public partial class FormAgent(
             }
             else if (view.NextRef is not null && PersonalPage().IsMatch(view.Title))
             {
-                await WaitForUserAsync($"Please complete \"{view.Title}\" yourself, then click Next.", v => Moved(view, v), ct);
+                await PersonalPageAsync(view, ct);
             }
             else
             {
@@ -101,12 +173,29 @@ public partial class FormAgent(
                     return;
                 }
                 if (missing.Count > 0)
-                    await WaitForUserAsync($"Please complete: {string.Join(", ", missing)}. Then click Next.", v => Moved(view, v), ct);
+                    await WaitForUserAsync($"Please complete: {string.Join(", ", missing)}. Then click Next. You can also answer in Job Agent.", v => Moved(view, v), ct);
                 else
                     await NextAsync(view, ct);
             }
         }
         throw new AgentStopException("The application has too many steps.");
+    }
+
+    /// <summary>
+    /// Fills a page with voluntary or legal questions only from answers saved for them. The user checks it, unless they
+    /// allowed saved answers here and nothing is open.
+    /// </summary>
+    private async Task PersonalPageAsync(PageView view, CancellationToken ct)
+    {
+        var missing = await FillAsync(view, ct);
+        var answered = view.Fields.Any(f => _byAgent.Contains($"{view.Title}|{f.Key}"));
+        if (missing.Count == 0 && (_checkedPage == view.Title || TrustSavedAnswers && answered && !_unsaved.Contains(view.Title)))
+        {
+            await NextAsync(view, ct);
+            return;
+        }
+        var open = missing.Count > 0 ? $" Still open: {string.Join(", ", missing)}." : "";
+        if (await WaitForUserAsync($"Please complete \"{view.Title}\" yourself, then click Next.{open}", v => Moved(view, v), ct)) _checkedPage = view.Title;
     }
 
     private async Task OpenAsync()
@@ -126,7 +215,7 @@ public partial class FormAgent(
         {
             // Read again, because some robot checks load only after the form was filled in.
             var view = await ReadAsync(ct);
-            var decision = await Decide(new(missing.Count, _sensitive, view.BotCheck || view.SecurityCheck), ct);
+            var decision = await Decide(new(missing.Count, _sensitive, view.BotCheck || view.SecurityCheck, _sensitive && _unsaved.Count == 0), ct);
             if (decision.Action == ApplyAction.Submit && view.SubmitRef is not null)
             {
                 await SubmitAsync(view.SubmitRef, ct);
@@ -145,7 +234,7 @@ public partial class FormAgent(
         ct.ThrowIfCancellationRequested();
         if (BeforeSubmit is not null) await BeforeSubmit();
         // From here on the application counts as sent, even if the click reports an error.
-        PressedSubmit = true;
+        (PressedSubmit, _pressedAt) = (true, DateTime.UtcNow);
         try { await button.ClickAsync(); }
         catch (PlaywrightException) when (!page.IsClosed) { /* The page can change during the click. */ }
         catch (TimeoutException) { /* The user is asked to check the page when no confirmation follows. */ }
@@ -256,14 +345,24 @@ public partial class FormAgent(
     private async Task<List<string>> FillAsync(PageView view, CancellationToken ct)
     {
         progress.Report(AgentStatus.Running, $"Filling in \"{view.Title}\".");
+        if (ReloadAnswers is not null) _answers = await ReloadAnswers(ct);
         var title = view.Title;
+        _unsaved.Remove(title);
         var missing = new List<string>();
         void Add(PageField field, string name, FieldStatus status)
         {
             if (status == FieldStatus.NeedsYou) missing.Add(name);
+            if (status == FieldStatus.Filled) _byAgent.Add($"{title}|{field.Key}");
+            // A tick by the agent is always an agreement or a statement, so it counts as one.
+            var sensitive = AnswerFinder.IsSensitive(field.Label) || field.Kind == "checkbox" && field.Section is null && status == FieldStatus.Filled;
             var isLastPage = view.NextRef is null;
-            if (AnswerFinder.IsSensitive(field.Label) && (status == FieldStatus.Filled || isLastPage && status != FieldStatus.LeftEmpty)) _sensitive = true;
-            progress.Report(new FieldResult(title, name, status));
+            if (sensitive && (status is FieldStatus.Filled or FieldStatus.AlreadyFilled || isLastPage && status == FieldStatus.NeedsYou))
+            {
+                _sensitive = true;
+                if (status != FieldStatus.Filled) _unsaved.Add(title);
+            }
+            var canSave = field.Section is null && field.Kind != "file" && field.Label.Length is > 0 and <= MaxQuestion;
+            progress.Report(new FieldResult(title, name, status, canSave ? field.Kind : "", canSave ? field.Options : null));
         }
 
         // The resume goes first, because some sites read it and fill in other fields by themselves.
@@ -282,11 +381,13 @@ public partial class FormAgent(
             view = await ReadAsync(ct);
         }
 
+        view = await FillHistoryAsync(view, ct);
+
         // A second pass checks that the page kept every value. What the site guessed from the resume is replaced.
         var tried = new Dictionary<string, bool>();
         for (var pass = 0; pass < 2; pass++)
         {
-            foreach (var field in view.Fields.Where(f => f.Kind != "file" && !before.Contains(f.Key) && (pass == 0 || !f.Filled)))
+            foreach (var field in view.Fields.Where(f => f.Kind != "file" && f.Section is null && !before.Contains(f.Key) && (pass == 0 || !f.Filled)))
                 if (tried.GetValueOrDefault(field.Key, true)) tried[field.Key] = await TryFillAsync(field, ct);
             view = await ReadAsync(ct);
         }
@@ -299,27 +400,108 @@ public partial class FormAgent(
             Add(field, done ? $"{field.Label}: {profile.ResumeName}" : field.Label, done ? FieldStatus.Filled : FieldStatus.NeedsYou);
         }
         foreach (var field in view.Fields.Where(f => resumes.All(r => r.Key != f.Key)))
-            Add(field, field.Label.Length > 0 ? field.Label : "Field without a name",
+            Add(field, field.Section is not null ? $"{(field.Section == "work" ? "Work experience" : "Education")} {field.Panel + 1}: {field.Label}"
+                : field.Label.Length > 0 ? field.Label : "Field without a name",
                 field.Kind == "file" && hasResume && IsResume(field) ? FieldStatus.AlreadyFilled
-                : field.Filled ? tried.GetValueOrDefault(field.Key) ? FieldStatus.Filled : FieldStatus.AlreadyFilled
+                : field.Filled ? tried.GetValueOrDefault(field.Key) || _byAgent.Contains($"{title}|{field.Key}") ? FieldStatus.Filled : FieldStatus.AlreadyFilled
                 : field.Required ? FieldStatus.NeedsYou : FieldStatus.LeftEmpty);
         return missing;
     }
 
     /// <summary>
-    /// Waits until the user has sent the application, for as long as the page stays open. It only looks at the page.
+    /// Adds the saved jobs and degrees. When the site already filled them in from the resume, only empty fields of a job or
+    /// degree that is clearly the same are completed.
+    /// </summary>
+    private async Task<PageView> FillHistoryAsync(PageView view, CancellationToken ct)
+    {
+        var (work, education) = (profile.Work, profile.Education);
+        foreach (var (kind, count) in new[] { ("work", work.Count), ("education", education.Count) })
+        {
+            if (count == 0 || view.Sections.Find(s => s.Kind == kind) is not { } section) continue;
+            bool Empty(int panel) => !view.Fields.Any(f => f.Section == kind && f.Panel == panel && f.Filled && f.Kind != "checkbox");
+            if (Enumerable.Range(0, section.Panels).All(Empty) && _addedHistory.Add($"{view.Title}|{kind}"))
+            {
+                while (section.Panels < count && section.AddRef is { } add)
+                {
+                    var before = section.Panels;
+                    await At(add).ClickAsync();
+                    if (!await WaitAsync(v => v.Sections.Any(s => s.Kind == kind && s.Panels > before), PageTimeout, ct)) break;
+                    view = await SettledAsync(ct);
+                    section = view.Sections.Find(s => s.Kind == kind)!;
+                }
+            }
+
+            var used = new HashSet<int>();
+            for (var panel = 0; panel < section.Panels; panel++)
+            {
+                string? Of(int entry, string label) => kind == "work" ? HistoryAnswers.Find(work[entry], label) : HistoryAnswers.Find(education[entry], label);
+                var texts = await PanelTextsAsync(view, kind, panel);
+                var entry = Empty(panel) ? Enumerable.Range(0, count).Where(e => !used.Contains(e)).DefaultIfEmpty(-1).First()
+                    : Enumerable.Range(0, count).Where(e => !used.Contains(e) && Same(kind == "work" ? [work[e].Company, work[e].Title] : [education[e].School], texts)).DefaultIfEmpty(-1).First();
+                if (entry < 0) continue;
+                used.Add(entry);
+
+                // The tick for the current job goes first, because it takes the end date away. A second round catches late fields.
+                for (var round = 0; round < 3; round++)
+                {
+                    foreach (var field in view.Fields.Where(f => f.Section == kind && f.Panel == panel && !f.Filled && (f.Kind == "checkbox") == (round == 0)))
+                    {
+                        if (Of(entry, field.Label) is not { } answer) continue;
+                        if (field.Kind == "checkbox" ? await CheckAsync(field.Ref) : await FillWithAsync(field, answer, ct)) _byAgent.Add($"{view.Title}|{field.Key}");
+                    }
+                    view = await ReadAsync(ct);
+                }
+            }
+        }
+        return view;
+
+        static bool Same(string[] names, List<string> texts) => names.All(n => texts.Contains(AnswerFinder.Simplify(n)));
+    }
+
+    private async Task<List<string>> PanelTextsAsync(PageView view, string kind, int panel)
+    {
+        var texts = new List<string>();
+        foreach (var field in view.Fields.Where(f => f.Section == kind && f.Panel == panel && f.Filled && f.Kind == "text"))
+            texts.Add(AnswerFinder.Simplify(await At(field.Ref).InputValueAsync()));
+        return texts;
+    }
+
+    /// <summary>
+    /// Waits until the user has sent the application, for as long as the page stays open. It only looks at the page, unless the
+    /// user clicks Continue to have new answers filled in.
     /// </summary>
     public async Task WaitForSentAsync(CancellationToken ct = default)
     {
+        var told = false;
         while (true)
         {
             ct.ThrowIfCancellationRequested();
+            if (PressedSubmit && !told && DateTime.UtcNow - _pressedAt > ConfirmTimeout)
+            {
+                told = true;
+                progress.Report(AgentStatus.NeedsYou, "The agent pressed Submit, but the site did not confirm it. Please check the page in Chrome. The agent keeps watching for the confirmation.");
+            }
+            if (!PressedSubmit && progress.TakeContinue()) await FillAgainAsync(ct);
             try
             {
                 if (IsApprovedSite(page.Url) && (SentAddress().IsMatch(new Uri(page.Url).AbsolutePath) || await page.EvaluateAsync<bool>(SentScript))) return;
             }
             catch (PlaywrightException) when (!page.IsClosed) { /* The page is changing. */ }
             await Task.Delay(500, ct);
+        }
+    }
+
+    private async Task FillAgainAsync(CancellationToken ct)
+    {
+        progress.Report(AgentStatus.Running, "Filling in the page again.");
+        try
+        {
+            if (Assisted) await UseShownPageAsync();
+            await StepsAsync(ct);
+        }
+        catch (Exception ex) when (ex is AgentStopException or TimeoutException)
+        {
+            progress.Report(AgentStatus.ReadyForReview, $"{(ex is AgentStopException ? ex.Message : "The page did not respond as expected.")} Please finish the form in Chrome.");
         }
     }
 
@@ -339,8 +521,7 @@ public partial class FormAgent(
 
     private async Task<bool> TryFillAsync(PageField field, CancellationToken ct)
     {
-        // A tick usually means agreeing to something, so it is always left to the user.
-        if (field.Kind == "checkbox") return false;
+        if (field.Kind == "checkbox") return await TickAsync(field);
         if (field.Kind == "file")
         {
             if (profile.ResumeFile is null || !IsResume(field)) return false;
@@ -350,8 +531,42 @@ public partial class FormAgent(
             return true;
         }
 
-        var answer = AnswerFinder.Find(field.Label, field.Id, profile, answers);
-        if (answer is null) return false;
+        var answer = AnswerFinder.Find(field.Label, field.Id, profile, _answers);
+        return answer is not null && await FillWithAsync(field, answer, ct);
+    }
+
+    /// <summary>A tick usually means agreeing to something, so it needs an answer that the user saved for exactly this text.</summary>
+    private async Task<bool> TickAsync(PageField field)
+    {
+        if (AnswerFinder.Saved(field.Label, _answers) is not { } answer) return false;
+        if (field.Options.Count < 2) return AnswerFinder.IsYes(answer) && await CheckAsync(field.Ref);
+
+        // Several choices: all the choices named in the answer must exist.
+        int Find(string text) => field.Options.FindIndex(o => AnswerFinder.Simplify(o) == AnswerFinder.Simplify(text));
+        var chosen = Find(answer) >= 0 ? [Find(answer)] : JobMatcher.Split(answer).Select(Find).ToList();
+        if (chosen.Count == 0 || chosen.Contains(-1)) return false;
+        foreach (var choice in chosen) if (!await CheckAsync(field.OptionRefs![choice])) return false;
+        return true;
+    }
+
+    private async Task<bool> CheckAsync(string reference)
+    {
+        try
+        {
+            await At(reference).CheckAsync();
+            return true;
+        }
+        catch (TimeoutException) { return false; }
+    }
+
+    private async Task<bool> FillWithAsync(PageField field, string answer, CancellationToken ct)
+    {
+        if (field.Kind == "date")
+        {
+            await At(field.Ref).ClickAsync();
+            await At(field.Ref).PressSequentiallyAsync(answer, new() { Delay = 30 });
+            return true;
+        }
         if (field.Kind == "text")
         {
             await At(field.Ref).FillAsync(answer);
@@ -405,13 +620,16 @@ public partial class FormAgent(
             await WaitForUserAsync("The site needs something more on this page. Please complete it, then click Next.", v => Moved(view, v), ct);
     }
 
-    private async Task WaitForUserAsync(string message, Func<PageView, bool> done, CancellationToken ct)
+    /// <returns>True when the user clicked Continue in the app, false when the page itself moved on.</returns>
+    private async Task<bool> WaitForUserAsync(string message, Func<PageView, bool> done, CancellationToken ct)
     {
         // A click from before this question does not answer it.
         progress.TakeContinue();
         progress.Report(AgentStatus.NeedsYou, message);
-        if (!await WaitAsync(v => done(v) || progress.TakeContinue(), UserTimeout, ct)) throw new AgentStopException("The agent waited too long and stopped.");
+        var clicked = false;
+        if (!await WaitAsync(v => done(v) || (clicked = progress.TakeContinue()), UserTimeout, ct)) throw new AgentTimeoutException();
         progress.Report(AgentStatus.Running, "Thank you. Continuing.");
+        return clicked;
     }
 
     private async Task<bool> WaitAsync(Func<PageView, bool> done, TimeSpan limit, CancellationToken ct)
@@ -451,8 +669,9 @@ public partial class FormAgent(
 
             if (view is not null)
             {
+                if (Assisted && view.Title.Length == 0) view = view with { Title = view.PageTitle };
                 if (!IsApprovedSite(view.Address)) throw new AgentStopException("The page moved to another site, so the agent stopped.");
-                var loaded = view.Known && (view.SecurityCheck || view.Title.Length > 0);
+                var loaded = (view.Known || Assisted && view.Fields.Count > 0) && (view.SecurityCheck || view.Title.Length > 0);
                 if (loaded || DateTime.UtcNow >= until) return view;
             }
             await Task.Delay(200, ct);
@@ -492,12 +711,15 @@ public partial class FormAgent(
     private static partial Regex NextText();
 
     private record PageView(
-        string Title, string Address, List<PageField> Fields, bool SecurityCheck, bool BotCheck, string Error, int PasswordCount, string? UserNameRef,
+        string Title, string PageTitle, string Address, List<PageField> Fields, List<PageSection> Sections, bool SecurityCheck, bool BotCheck, string Error, int PasswordCount, string? UserNameRef,
         List<string> PasswordRefs, string? SignInRef, string? CreateRef, string? CreateLinkRef, string? SignInLinkRef, string? LoginTarget,
         string? NextRef, bool HasSubmit, string? SubmitRef, bool Busy)
     {
         public bool Known => SecurityCheck || PasswordCount > 0 || NextRef is not null || HasSubmit;
     }
     private record PageField(
-        string Ref, string Kind, string Id, string Key, string Label, bool Required, bool Filled, List<string> Options, List<string>? OptionRefs);
+        string Ref, string Kind, string Id, string Key, string Label, bool Required, bool Filled, List<string> Options, List<string>? OptionRefs,
+        string? Section, int Panel);
+    /// <param name="Kind">"work" or "education".</param>
+    private record PageSection(string Kind, int Panels, string? AddRef);
 }

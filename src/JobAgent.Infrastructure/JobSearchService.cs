@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using JobAgent.Core;
 using Microsoft.EntityFrameworkCore;
 
@@ -6,9 +8,11 @@ namespace JobAgent.Infrastructure;
 public record SearchInput(
     string? Titles, string? Skills, string? Locations, string? ExcludeWords, int? YearsExperience, int MinScore);
 
+public record JobInput(string? Company, string? Title, string? Location, string? Url, string? Description);
+
 public record JobItem(
     int Id, string Title, string Company, string Location, string Url, int? Score, string Reasons, JobStatus Status,
-    DateTimeOffset? PostedAt, DateTimeOffset FirstSeenAt, bool Closed);
+    DateTimeOffset? PostedAt, DateTimeOffset FirstSeenAt, bool Closed, bool Queued);
 
 /// <param name="Needed">How many liked and how many hidden jobs are needed before learning starts.</param>
 public record LearningView(int Liked, int Hidden, int Needed, bool Active, double? Quality, bool ComparesResume);
@@ -30,7 +34,7 @@ public class JobSearchService(JobAgentDb db, JobFeeds feeds, TimeProvider clock)
         var matcher = new JobMatcher(preferences);
         using var slots = new SemaphoreSlim(AtOnce);
         var reads = new List<(JobSource Source, Task<FeedResult> Read)>();
-        foreach (var source in await db.Sources.Where(s => s.Enabled).OrderBy(s => s.Id).ToListAsync(ct))
+        foreach (var source in await db.Sources.Where(s => s.Enabled && s.Feed != FeedType.Manual).OrderBy(s => s.Id).ToListAsync(ct))
         {
             var known = await db.Jobs.Where(j => j.SourceId == source.Id && j.ClosedAt == null).ToDictionaryAsync(j => j.ExternalId, j => j.Url, ct);
             var query = new FeedQuery(JobMatcher.Split(preferences.Titles), matcher.SearchPlace, matcher.MayMatch, known);
@@ -185,7 +189,7 @@ public class JobSearchService(JobAgentDb db, JobFeeds feeds, TimeProvider clock)
         }
         return await jobs.OrderByDescending(j => j.Score).ThenByDescending(j => j.PostedAt).Take(200)
             .Select(j => new JobItem(j.Id, j.Title, j.Source!.Name, j.Location, j.Url, j.Score, j.Reasons, j.Status,
-                j.PostedAt, j.FirstSeenAt, j.ClosedAt != null)).ToListAsync(ct);
+                j.PostedAt, j.FirstSeenAt, j.ClosedAt != null, j.Queue == QueueState.Queued)).ToListAsync(ct);
     }
 
     /// <summary>Applied jobs are also recorded for the apply rules, so the agent never applies twice.</summary>
@@ -194,6 +198,9 @@ public class JobSearchService(JobAgentDb db, JobFeeds feeds, TimeProvider clock)
         if (!Enum.IsDefined(status)) throw new UserInputException("Unknown job status.");
         var job = await db.Jobs.FindAsync([id], ct);
         if (job is null) return false;
+        // The agent pressed Submit and the user now says that it worked, so it is still the agent's application.
+        byAgent |= job.SubmitPressedAt is not null;
+        if (status is JobStatus.Applied or JobStatus.Hidden) (job.Queue, job.QueueNote) = (QueueState.None, "");
         if (SiteAddress.TryGetJobKey(job.Url, out var key) && key.Length <= 800)
         {
             var record = await db.Applications.SingleOrDefaultAsync(a => a.JobKey == key, ct);
@@ -212,18 +219,45 @@ public class JobSearchService(JobAgentDb db, JobFeeds feeds, TimeProvider clock)
     {
         if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 200) throw new UserInputException("Enter a company name of up to 200 characters.");
         if (!JobFeeds.TryParseBoard(url, out var feed, out var token))
-            throw new UserInputException("Enter a job page address on Workday (company.wd5.myworkdayjobs.com), Greenhouse, Lever, Ashby or SmartRecruiters.");
+            throw new UserInputException("Enter the address of the company's job page, starting with https://");
         if (await db.Sources.AnyAsync(s => s.Feed == feed && s.Token == token, ct))
             throw new UserInputException("This company is already in your list.");
         try { await feeds.CheckAsync(feed, token, ct); }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is not OutOfMemoryException)
         {
-            throw new UserInputException("No public job feed was found at that address.");
+            throw new UserInputException(feed == FeedType.Website
+                ? "This site does not offer its jobs in a form the app can read, or it refuses programs. You can still add single jobs by link on the Jobs page."
+                : "No public job feed was found at that address.");
         }
         var source = new JobSource { Name = name.Trim(), Feed = feed, Token = token };
         db.Sources.Add(source);
         await db.SaveChangesAsync(ct);
         return source;
+    }
+
+    /// <summary>Adds one job by hand, for company sites that cannot be read. It goes to Saved.</summary>
+    public async Task<int> AddJobAsync(JobInput input, CancellationToken ct = default)
+    {
+        string company = input.Company?.Trim() ?? "", title = input.Title?.Trim() ?? "", url = input.Url?.Trim() ?? "";
+        var token = AnswerFinder.Simplify(company);
+        if (token.Length == 0 || company.Length > 100) throw new UserInputException("Enter a company name of up to 100 characters.");
+        if (title.Length is 0 or > 300) throw new UserInputException("Enter a job title of up to 300 characters.");
+        if (input.Location?.Length > 300 || input.Description?.Length > 20000) throw new UserInputException("The place or the job text is too long.");
+        if (url.Length > 1000 || !url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) || !SiteAddress.TryGetJobKey(url, out var key))
+            throw new UserInputException("Enter the full job address, starting with https://");
+        if (await db.Jobs.AnyAsync(j => j.Url == url, ct)) throw new UserInputException("This job is already in your list.");
+
+        var source = await db.Sources.SingleOrDefaultAsync(s => s.Feed == FeedType.Manual && s.Token == token, ct)
+            ?? db.Sources.Add(new JobSource { Name = company, Feed = FeedType.Manual, Token = token }).Entity;
+        var job = new Job
+        {
+            Source = source, ExternalId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))), Title = title, Url = url,
+            Location = input.Location?.Trim() ?? "", Description = input.Description?.Trim() ?? "", FirstSeenAt = clock.GetUtcNow(), Status = JobStatus.Saved,
+        };
+        db.Jobs.Add(job);
+        await db.SaveChangesAsync(ct);
+        await ScoreAsync(ct);
+        return job.Id;
     }
 
     private static string List(string? text)

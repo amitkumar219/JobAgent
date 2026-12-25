@@ -124,8 +124,11 @@ public abstract class AgentTestBase : IAsyncLifetime, IAgentProgress
 }
 
 /// <summary>Runs the real agent against the practice site and copies of Lever and Greenhouse forms.</summary>
-public sealed class AgentTests : AgentTestBase
+public sealed class AgentTests : AgentTestBase, IDesktopAlerts
 {
+    private readonly ConcurrentQueue<string> _shown = new();
+    void IDesktopAlerts.Show(string title, string text) => _shown.Enqueue(title);
+
     private async Task CompletePersonalPage(Task run)
     {
         await Asked(run, "Voluntary Disclosures");
@@ -235,6 +238,52 @@ public sealed class AgentTests : AgentTestBase
     }
 
     [Fact]
+    public async Task A_new_answer_is_filled_in_while_the_form_waits_for_review()
+    {
+        await OpenForm("lever");
+        var saved = _answers.ToList();
+        var agent = new FormAgent(_page, _vault, _profile, _answers, this)
+        {
+            PageTimeout = TimeSpan.FromSeconds(4), AllowSignIn = false, ReloadAnswers = _ => Task.FromResult<IReadOnlyList<SavedAnswer>>(saved),
+        };
+        await agent.RunAsync(_url + "/acme/1/apply");
+        var open = _fields.Single(f => f.Label.StartsWith("Which location"));
+        Assert.Equal(("select", "Noida, Mumbai"), (open.Kind, string.Join(", ", open.Options!.Where(o => !o.StartsWith("Select")))));
+
+        var watching = agent.WaitForSentAsync();
+        saved.Add(Answer(open.Label, "Mumbai"));
+        _continue = true;
+        for (var i = 0; i < 50 && _log.Last().Message.Contains("Which location") | _log.Last().Status != AgentStatus.ReadyForReview; i++) await Task.Delay(200);
+        Assert.Equal(AgentStatus.ReadyForReview, _log.Last().Status);
+        Assert.DoesNotContain("Please complete", _log.Last().Message);
+        Assert.Equal("2", await _page.Locator("[name=opportunityLocationId]").InputValueAsync());
+        Assert.False(await _page.EvaluateAsync<bool>("() => !!window.sent"));
+        await _page.Locator("#btn-submit").ClickAsync();
+        await watching.WaitAsync(TimeSpan.FromSeconds(5));
+    }
+
+    [Fact]
+    public async Task On_an_unknown_site_the_user_opens_the_form_and_the_agent_never_submits()
+    {
+        var form = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Forms", "lever.html"));
+        await _page.Context.RouteAsync("**/job", r => r.FulfillAsync(new() { ContentType = "text/html", Body = "<h1>Job</h1><a href='/form' target=_blank>Apply</a>" }));
+        await _page.Context.RouteAsync("**/form", r => r.FulfillAsync(new() { ContentType = "text/html; charset=utf-8", Body = form }));
+        var agent = new FormAgent(_page, _vault, _profile, _answers, this) { PageTimeout = TimeSpan.FromSeconds(4), UserTimeout = TimeSpan.FromSeconds(20), Assisted = true };
+        var run = agent.RunAsync(_url + "/job");
+        await Asked(run, "open the application form");
+        Assert.Empty(_fields);
+
+        var tab = await _page.Context.RunAndWaitForPageAsync(() => _page.GetByText("Apply").ClickAsync());
+        await tab.Locator("[name=name]").WaitForAsync();
+        _continue = true;
+        await run;
+        Assert.Equal(AgentStatus.ReadyForReview, _log.Last().Status);
+        Assert.Equal("Dummy Person", await tab.Locator("[name=name]").InputValueAsync());
+        Assert.False(agent.PressedSubmit);
+        Assert.False(await tab.EvaluateAsync<bool>("() => !!window.sent"));
+    }
+
+    [Fact]
     public async Task Fills_a_greenhouse_form_and_leaves_sensitive_questions_to_the_user()
     {
         await OpenForm("greenhouse");
@@ -275,8 +324,9 @@ public sealed class AgentTests : AgentTestBase
             .AddSingleton<ISecretStore>(_secrets).AddSingleton(TimeProvider.System).AddScoped<VaultService>().AddScoped<JobSearchService>().AddScoped<DecisionService>();
         services.AddHttpClient<JobFeeds>();
         await using var provider = services.BuildServiceProvider();
-        await using var runner = new AgentRunner(provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<AgentRunner>.Instance) { Headless = true };
-        var job = new Job { SourceId = 1, ExternalId = "1", Title = "Tester", Location = "", Url = "https://jobs.lever.co/acme/1", Description = "" };
+        await using var runner = new AgentRunner(provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<AgentRunner>.Instance, this) { Headless = true };
+        await _db.Alerts.ExecuteUpdateAsync(a => a.SetProperty(x => x.Desktop, true));
+        var job = new Job { SourceId = 1, ExternalId = "1", Title = "Tester", Location = "", Url = "https://jobs.lever.co/acme/1", Description = "", Queue = QueueState.Queued };
         _db.Jobs.Add(job);
         await _db.SaveChangesAsync();
 
@@ -292,9 +342,12 @@ public sealed class AgentTests : AgentTestBase
         await Assert.ThrowsAsync<UserInputException>(() => runner.StartAsync(web.Urls.Single() + "/apply"));
         await runner.StopAsync();
         Assert.Equal(0, await _db.Applications.CountAsync());
+        Assert.Equal((QueueState.Failed, "You stopped the agent."), await _db.Jobs.Select(j => new ValueTuple<QueueState, string>(j.Queue, j.QueueNote)).SingleAsync());
+        Assert.Equal(["Application ready for your review"], _shown);
 
         await runner.StartAsync(web.Urls.Single() + "/apply", null, new AgentJob(job.Id, "Tester, Acme"));
         await Until(AgentStatus.Submitted);
+        Assert.Equal("Application sent", _shown.Last());
         Assert.Equal("Tester, Acme", runner.State.Job);
         Assert.Equal("https://jobs.lever.co/acme/1", (await _db.Applications.SingleAsync()).JobKey);
         Assert.True((await _db.Applications.SingleAsync()).ByAgent);

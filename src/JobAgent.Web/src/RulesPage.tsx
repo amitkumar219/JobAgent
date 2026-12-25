@@ -61,10 +61,19 @@ export function RulesPage() {
             Submit strong matches without asking me
           </label>
           <p className="hint">
-            When this is on, the agent sends an application by itself only if you approved a tailored resume for the job, every
-            required question is answered, the agent met no salary or legal question, the match is high enough and the site has no robot
+            When this is on, the agent sends an application by itself only if the job has an approved tailored resume, every
+            required question is answered, there is no salary or legal question, the match is high enough and the site has no robot
             check. Greenhouse, Lever and Ashby check for robots, so there you press Submit. On Workday, the site may fill in
             your work history from the resume, and you would not see it before it is sent.
+          </p>
+          <label className="check">
+            <input type="checkbox" checked={settings.trustSavedAnswers}
+              onChange={(e) => setSettings({ ...settings, trustSavedAnswers: e.target.checked })} />
+            Also when it answered salary, legal or personal questions from my saved answers
+          </label>
+          <p className="hint">
+            This covers ticks such as "I accept the terms" and pages with voluntary questions, but only with an answer you saved for
+            exactly that question. Such statements are made in your name, so keep your saved answers correct.
           </p>
           <div className="grid">
             <label>
@@ -73,7 +82,7 @@ export function RulesPage() {
                 onChange={(e) => setSettings({ ...settings, minMatchScore: Number(e.target.value) })} />
             </label>
             <label>
-              Agent applications per day
+              Agent applications per day, also counting those the site did not confirm
               <input required type="number" min={1} max={25} value={settings.dailyLimit}
                 onChange={(e) => setSettings({ ...settings, dailyLimit: Number(e.target.value) })} />
             </label>

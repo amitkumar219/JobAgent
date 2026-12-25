@@ -1,14 +1,10 @@
 using System.Runtime.InteropServices;
+using JobAgent.Core;
 using Microsoft.Win32;
 using Windows.Data.Xml.Dom;
 using Windows.UI.Notifications;
 
 namespace JobAgent.Api;
-
-public interface IDesktopAlerts
-{
-    void Show(string title, string text);
-}
 
 /// <summary>Shows a Windows notification that opens the app when clicked.</summary>
 public class WindowsAlerts(IConfiguration settings, ILogger<WindowsAlerts> log) : IDesktopAlerts

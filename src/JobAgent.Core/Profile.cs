@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace JobAgent.Core;
@@ -15,6 +16,16 @@ public class UserProfile
     public string CurrentTitle { get; set; } = "";
     public string CurrentCompany { get; set; } = "";
     public string YearsExperience { get; set; } = "";
+    public string Address { get; set; } = "";
+    public string State { get; set; } = "";
+    public string PostalCode { get; set; } = "";
+    public string LinkedIn { get; set; } = "";
+    public string Website { get; set; } = "";
+    /// <summary>Jobs and degrees, newest first, kept as JSON because they are always read and saved together.</summary>
+    public string WorkJson { get; set; } = "[]";
+    public string EducationJson { get; set; } = "[]";
+    public List<WorkEntry> Work => JsonSerializer.Deserialize<List<WorkEntry>>(WorkJson)!;
+    public List<EducationEntry> Education => JsonSerializer.Deserialize<List<EducationEntry>>(EducationJson)!;
     public string? ResumeName { get; set; }
     public byte[]? ResumeFile { get; set; }
 }
@@ -44,7 +55,27 @@ public static partial class AnswerFinder
         ("jobtitle", p => p.CurrentTitle, ["job title", "current job title", "current title", "what is your current job title", "what is your current or previous job title"]),
         ("", p => p.CurrentCompany, ["company", "current company", "current employer", "what is the name of your current employer", "who is your current or previous employer"]),
         ("", p => p.YearsExperience, ["years of experience", "total years of experience", "total experience in years"]),
+        ("addressline1", p => p.Address, ["address", "address line 1", "street address", "current address"]),
+        ("countryregion", p => p.State, ["state", "province", "state province", "state or province"]),
+        ("postalcode", p => p.PostalCode, ["postal code", "zip code", "zip", "pin code", "pincode", "zip postal code"]),
+        ("", p => p.LinkedIn, ["linkedin", "linkedin url", "linkedin profile", "linkedin profile url"]),
+        ("", p => p.Website, ["website", "personal website", "website url", "portfolio", "portfolio url", "other website"]),
+        ("", p => p.Website.Contains("github.com", StringComparison.OrdinalIgnoreCase) ? p.Website : "", ["github", "github url", "github profile"]),
+        ("", p => Latest(p, "School"), ["school", "university", "school or university", "college"]),
+        ("", p => Latest(p, "Degree"), ["degree", "highest degree"]),
+        ("", p => Latest(p, "Major"), ["discipline", "field of study", "major"]),
     ];
+
+    private static string Latest(UserProfile p, string what) => p.Education is [var e, ..] ? HistoryAnswers.Find(e, what) ?? "" : "";
+
+    /// <summary>The answer the user saved for exactly this question.</summary>
+    public static string? Saved(string label, IEnumerable<SavedAnswer> answers)
+    {
+        var key = Simplify(label);
+        return key.Length == 0 ? null : answers.FirstOrDefault(a => a.QuestionKey == key)?.Answer;
+    }
+
+    public static bool IsYes(string answer) => Simplify(answer) is "yes" or "i agree" or "agree" or "i accept" or "accept" or "true";
 
     public static string? Find(string label, string fieldId, UserProfile profile, IEnumerable<SavedAnswer> answers)
     {

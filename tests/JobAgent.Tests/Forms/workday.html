@@ -83,8 +83,22 @@ function wire() {
 const autofill = () => page(2, 'Autofill with Resume', '<div><input id="resume" type="file" data-automation-id="file-upload-input-ref"></div>', information, 'Continue')
 const information = () => page(3, 'My Information',
   box('source', 'How Did You Hear About Us?*', '<div data-automation-id="multiSelectContainer"><input id="source" data-automation-id="searchBox" placeholder="Search"></div>') +
-  menu('country', 'Country*', 'British Indian Ocean Territory|India|Singapore') + text('name--legalName--firstName', 'Given Name(s)*') + text('name--legalName--lastName', 'Family Name*') + text('phone', 'Phone Number*'), questions)
-const questions = () => page(4, 'Application Questions', menu('relocate', 'Are you willing to relocate?*', 'Yes|No') + (query.has('salary') ? text('salary', 'What is your expected salary?*') : ''), query.has('personal') ? personal : review)
+  menu('country', 'Country*', 'British Indian Ocean Territory|India|Singapore') + text('name--legalName--firstName', 'Given Name(s)*') + text('name--legalName--lastName', 'Family Name*') + text('phone', 'Phone Number*'), query.has('history') ? history : questions)
+// Work history and education: a named group, an Add button and one numbered panel for each entry.
+let panels = 0
+const date = (id, label) => `<div data-automation-id="formField-${id}"><fieldset><legend>${label}</legend><input id="${id}-month" data-automation-id="dateSectionMonth-input" role="spinbutton"><input id="${id}-year" data-automation-id="dateSectionYear-input" role="spinbutton"></fieldset></div>`
+const workPanel = (n) => `<div role="group" aria-labelledby="w${n}"><h4 id="w${n}">Work Experience ${n}</h4>${text(`w${n}-title`, 'Job Title*')}${text(`w${n}-company`, 'Company*')}
+  ${box(`w${n}-now`, 'I currently work here', `<input id="w${n}-now" type="checkbox" onclick="document.getElementById('w${n}-to').hidden = this.checked">`)}
+  ${date(`w${n}-from`, 'From*')}<div id="w${n}-to">${date(`w${n}-end`, 'To*')}</div>${box(`w${n}-text`, 'Role Description', `<textarea id="w${n}-text"></textarea>`)}</div>`
+const schoolPanel = (n) => `<div role="group" aria-labelledby="e${n}"><h4 id="e${n}">Education ${n}</h4>${text(`e${n}-school`, 'School or University*')}</div>`
+window.addPanel = (kind) => { const box = document.getElementById(kind); const n = box.children.length + 1; setTimeout(() => { box.insertAdjacentHTML('beforeend', kind === 'works' ? workPanel(n) : schoolPanel(n)); panels++; log.panels = panels }, 200) }
+const history = () => {
+  page(4, 'My Experience', `<div role="group" aria-labelledby="ws"><h3 id="ws">Work Experience</h3><div id="works">${query.has('parsed') ? workPanel(1) : ''}</div><button data-automation-id="add-button" onclick="addPanel('works')">Add</button></div>
+    <div role="group" aria-labelledby="es"><h3 id="es">Education</h3><div id="schools"></div><button data-automation-id="add-button" onclick="addPanel('schools')">Add</button></div>`, () => { app.querySelectorAll('textarea').forEach((e) => { answers[e.id] = e.value }); questions() })
+  if (query.has('parsed')) setTimeout(() => { document.getElementById('w1-title').value = 'Tester'; document.getElementById('w1-company').value = 'Example Ltd' }, 260)
+}
+const questions = () => page(4, 'Application Questions', menu('relocate', 'Are you willing to relocate?*', 'Yes|No') + (query.has('salary') ? text('salary', 'What is your expected salary?*') : '')
+  + (query.has('ticks') ? '<fieldset><legend>Which shifts can you work?*</legend><label><input type="checkbox" id="day" name="shift">Day</label><label><input type="checkbox" id="night" name="shift">Night</label></fieldset>' : ''), query.has('personal') ? personal : review)
 const personal = () => page(5, 'Voluntary Disclosures', '<label><input id="agree" type="checkbox">I accept the terms*</label>', review)
 const review = () => page(6, 'Review', '<p>Please review your application.</p>', () => {
   log.submits++

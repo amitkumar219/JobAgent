@@ -11,6 +11,45 @@ export interface Settings {
   autoSubmit: boolean
   minMatchScore: number
   dailyLimit: number
+  trustSavedAnswers: boolean
+  autoQueue: boolean
+  autoTailor: boolean
+  autoApprove: boolean
+  runQueue: boolean
+}
+export interface Queue {
+  paused: boolean
+  message: string
+  items: {
+    jobId: number
+    title: string
+    company: string
+    score: number | null
+    step: 'Ready' | 'NeedsResume' | 'NeedsApproval' | 'NeedsAccount' | 'Blocked' | 'Stopped'
+    note: string
+  }[]
+}
+export interface AtsCheck {
+  score: number | null
+  found: string[]
+  missing: string[]
+}
+export interface Work {
+  title: string
+  company: string
+  location: string
+  start: string
+  end: string
+  current: boolean
+  description: string
+}
+export interface Education {
+  school: string
+  degree: string
+  field: string
+  startYear: string
+  endYear: string
+  grade: string
 }
 export interface Activity {
   id: number
@@ -34,6 +73,13 @@ export interface Profile {
   currentTitle: string
   currentCompany: string
   yearsExperience: string
+  address: string
+  state: string
+  postalCode: string
+  linkedIn: string
+  website: string
+  work: Work[]
+  education: Education[]
   resumeName: string | null
 }
 export interface Answer {
@@ -54,6 +100,7 @@ export interface Job {
   postedAt: string | null
   firstSeenAt: string
   closed: boolean
+  queued: boolean
 }
 export interface Monitor {
   checking: boolean
@@ -100,7 +147,16 @@ export interface AgentState {
   status: 'Idle' | 'Running' | 'NeedsYou' | 'ReadyForReview' | 'Submitted' | 'Stopped'
   message: string
   job: string | null
-  fields: { page: string; label: string; status: 'Filled' | 'AlreadyFilled' | 'NeedsYou' | 'LeftEmpty' }[]
+  fields: AgentField[]
+}
+
+/** The kind is empty when no answer can be saved for the field. */
+export interface AgentField {
+  page: string
+  label: string
+  status: 'Filled' | 'AlreadyFilled' | 'NeedsYou' | 'LeftEmpty'
+  kind: string
+  options: string[] | null
 }
 
 export interface ApplyPlan {
@@ -110,6 +166,7 @@ export interface ApplyPlan {
   resumeName: string | null
   tailored: boolean
   problems: string[]
+  assisted: boolean
   notes: string[]
   account: { site: string; email: string; saved: boolean; registered: boolean } | null
 }
@@ -128,6 +185,7 @@ export interface DraftText {
   useOriginal: boolean
   note: string | null
   newWords: string[]
+  edited: string | null
 }
 export interface JobResume {
   jobId: number
@@ -158,7 +216,10 @@ export interface JobResume {
 /** Saves a file from the API. A plain link cannot send the header that the API needs. */
 export async function download(path: string) {
   const response = await fetch(`/api${path}`, { headers: { 'X-JobAgent': '1' } })
-  if (!response.ok) throw new Error('The file could not be made. Please try again.')
+  if (!response.ok) {
+    const problem = await response.json().catch(() => undefined)
+    throw new Error(problem?.error ?? 'The file could not be made. Please try again.')
+  }
   const link = document.createElement('a')
   link.href = URL.createObjectURL(await response.blob())
   link.download = /filename="?([^";]+)/.exec(response.headers.get('Content-Disposition') ?? '')?.[1] ?? 'resume.docx'

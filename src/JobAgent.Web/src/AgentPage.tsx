@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { api, messageOf, type AgentState, type ApplyPlan, type TailoredSummary } from './api'
+import { useEffect, useState, type FormEvent } from 'react'
+import { api, messageOf, type AgentField, type AgentState, type ApplyPlan, type TailoredSummary } from './api'
 
 const titles = {
   Idle: 'Not running', Running: 'Working', NeedsYou: 'Needs you', ReadyForReview: 'Ready for your review', Submitted: 'Application sent', Stopped: 'Stopped',
@@ -55,6 +55,17 @@ export function AgentPage({ jobId, openResume }: { jobId?: number; openResume: (
     }
   }
 
+  /** Saves the answer and lets the agent fill the page again with it. */
+  async function answer(question: string, text: string) {
+    setError('')
+    try {
+      await api('/answers', 'POST', { question, answer: text })
+      setState(await api<AgentState>('/agent/continue', 'POST'))
+    } catch (e) {
+      setError(messageOf(e))
+    }
+  }
+
   const waiting = state?.status === 'ReadyForReview' && !!state.job
   const working = state?.status === 'Running' || state?.status === 'NeedsYou' || waiting
   return (
@@ -94,7 +105,7 @@ export function AgentPage({ jobId, openResume }: { jobId?: number; openResume: (
           ))}
           <button className="primary" disabled={busy || working || plan.problems.length > 0 || (!!plan.account && !plan.account.saved && !approveAccount)}
             onClick={() => send(`/jobs/${plan.jobId}/apply`, { approveAccount })}>
-            Fill in the application
+            {plan.assisted ? 'Open the job page' : 'Fill in the application'}
           </button>{' '}
           <button onClick={() => openResume(plan.jobId)}>{plan.tailored ? 'See tailored resume' : 'Tailor resume'}</button>
         </section>
@@ -107,21 +118,26 @@ export function AgentPage({ jobId, openResume }: { jobId?: number; openResume: (
             <p>{state.message}</p>
             {waiting && <p>Check every answer in Chrome, then press Submit there. The agent notices the confirmation and records it.</p>}
           </div>
-          {state.status === 'NeedsYou' && <><button className="primary" disabled={busy} onClick={() => send('/agent/continue')}>Continue</button>{' '}</>}
+          {(state.status === 'NeedsYou' || waiting) && <><button className="primary" disabled={busy} onClick={() => send('/agent/continue')}>{waiting ? 'Fill in again' : 'Continue'}</button>{' '}</>}
           <button disabled={busy || state.status === 'Stopped'} onClick={() => send('/agent/stop')}>Stop and close browser</button>
           <ul>
-            {state.fields.map((f, i) => (
-              <li key={i} className="row">
-                <div>
-                  {f.label}
-                  <div className="hint">{f.page}</div>
+            {openFirst(state.fields).map((f, i) => (
+              <li key={i}>
+                <div className="row">
+                  <div>
+                    {f.label}
+                    <div className="hint">{f.page}</div>
+                  </div>
+                  <span className={f.status === 'NeedsYou' ? 'danger' : 'hint'}>{results[f.status]}</span>
                 </div>
-                <span className={f.status === 'NeedsYou' ? 'danger' : 'hint'}>{results[f.status]}</span>
+                {(state.status === 'NeedsYou' || waiting) && f.kind && (f.status === 'NeedsYou' || f.status === 'LeftEmpty') && (
+                  <AnswerForm key={`${f.page}|${f.label}`} field={f} save={(text) => answer(f.label, text)} />
+                )}
               </li>
             ))}
           </ul>
           {state.fields.some((f) => f.status === 'NeedsYou') && (
-            <p className="hint">To have a question answered next time, save it with your answer on the Profile page.</p>
+            <p className="hint">An answer you save here is filled in now and used again whenever a site asks exactly the same question.</p>
           )}
         </section>
       )}
@@ -147,5 +163,50 @@ export function AgentPage({ jobId, openResume }: { jobId?: number; openResume: (
         </button>
       </section>
     </>
+  )
+}
+
+/** The questions that wait for the user go on top. */
+const openFirst = (fields: AgentField[]) => [...fields.filter((f) => f.status === 'NeedsYou'), ...fields.filter((f) => f.status !== 'NeedsYou')]
+
+function AnswerForm({ field, save }: { field: AgentField; save: (text: string) => Promise<void> }) {
+  const [text, setText] = useState('')
+  const [several, setSeveral] = useState<string[]>([])
+  const [busy, setBusy] = useState(false)
+  const options = field.options ?? []
+  const isTick = field.kind === 'checkbox'
+  async function send(answer: string) {
+    setBusy(true)
+    await save(answer)
+    setBusy(false)
+  }
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    void send(isTick && options.length > 1 ? several.join(', ') : text)
+  }
+
+  if (isTick && options.length < 2)
+    return <button disabled={busy} onClick={() => send('Yes')}>I agree, tick it and remember</button>
+  return (
+    <form className="answer" onSubmit={submit}>
+      {isTick ? (
+        options.map((o) => (
+          <label key={o} className="check">
+            <input type="checkbox" checked={several.includes(o)}
+              onChange={(e) => setSeveral(e.target.checked ? [...several, o] : several.filter((x) => x !== o))} />
+            {o}
+          </label>
+        ))
+      ) : options.length > 0 ? (
+        <select required aria-label={`Answer: ${field.label}`} value={text} onChange={(e) => setText(e.target.value)}>
+          <option value="">Choose</option>
+          {options.map((o) => <option key={o}>{o}</option>)}
+        </select>
+      ) : (
+        <input required maxLength={2000} aria-label={`Answer: ${field.label}`} value={text} onChange={(e) => setText(e.target.value)}
+          placeholder={field.kind === 'text' ? 'Your answer' : 'The choice, exactly as in the site\'s list'} />
+      )}
+      <button disabled={busy || (isTick && several.length === 0)}>Save and fill in</button>
+    </form>
   )
 }

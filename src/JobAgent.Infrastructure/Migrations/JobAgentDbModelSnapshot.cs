@@ -56,7 +56,16 @@ namespace JobAgent.Infrastructure.Migrations
                     b.Property<int>("Id")
                         .HasColumnType("int");
 
+                    b.Property<bool>("AutoApprove")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("AutoQueue")
+                        .HasColumnType("bit");
+
                     b.Property<bool>("AutoSubmit")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("AutoTailor")
                         .HasColumnType("bit");
 
                     b.Property<int>("DailyLimit")
@@ -64,6 +73,12 @@ namespace JobAgent.Infrastructure.Migrations
 
                     b.Property<int>("MinMatchScore")
                         .HasColumnType("int");
+
+                    b.Property<bool>("RunQueue")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("TrustSavedAnswers")
+                        .HasColumnType("bit");
 
                     b.HasKey("Id");
 
@@ -73,9 +88,14 @@ namespace JobAgent.Infrastructure.Migrations
                         new
                         {
                             Id = 1,
+                            AutoApprove = false,
+                            AutoQueue = false,
                             AutoSubmit = false,
+                            AutoTailor = false,
                             DailyLimit = 10,
-                            MinMatchScore = 85
+                            MinMatchScore = 85,
+                            RunQueue = false,
+                            TrustSavedAnswers = false
                         });
                 });
 
@@ -206,6 +226,17 @@ namespace JobAgent.Infrastructure.Migrations
                     b.Property<DateTimeOffset?>("PostedAt")
                         .HasColumnType("datetimeoffset");
 
+                    b.Property<int>("Queue")
+                        .HasColumnType("int");
+
+                    b.Property<string>("QueueNote")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<DateTimeOffset?>("QueuedAt")
+                        .HasColumnType("datetimeoffset");
+
                     b.Property<string>("Reasons")
                         .IsRequired()
                         .HasMaxLength(1000)
@@ -234,6 +265,8 @@ namespace JobAgent.Infrastructure.Migrations
                         .HasColumnType("nvarchar(1000)");
 
                     b.HasKey("Id");
+
+                    b.HasIndex("Queue");
 
                     b.HasIndex("SourceId", "ExternalId")
                         .IsUnique();
@@ -546,6 +579,11 @@ namespace JobAgent.Infrastructure.Migrations
                     b.Property<int>("Id")
                         .HasColumnType("int");
 
+                    b.Property<string>("Address")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
                     b.Property<string>("City")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -566,6 +604,13 @@ namespace JobAgent.Infrastructure.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
+                    b.Property<string>("EducationJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(-1)
+                        .HasColumnType("nvarchar(max)")
+                        .HasDefaultValue("[]");
+
                     b.Property<string>("Email")
                         .IsRequired()
                         .HasMaxLength(200)
@@ -581,7 +626,17 @@ namespace JobAgent.Infrastructure.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
+                    b.Property<string>("LinkedIn")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
                     b.Property<string>("Phone")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("PostalCode")
                         .IsRequired()
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
@@ -592,6 +647,23 @@ namespace JobAgent.Infrastructure.Migrations
                     b.Property<string>("ResumeName")
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("State")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("Website")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<string>("WorkJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(-1)
+                        .HasColumnType("nvarchar(max)")
+                        .HasDefaultValue("[]");
 
                     b.Property<string>("YearsExperience")
                         .IsRequired()
@@ -606,14 +678,21 @@ namespace JobAgent.Infrastructure.Migrations
                         new
                         {
                             Id = 1,
+                            Address = "",
                             City = "",
                             Country = "",
                             CurrentCompany = "",
                             CurrentTitle = "",
+                            EducationJson = "[]",
                             Email = "",
                             FirstName = "",
                             LastName = "",
+                            LinkedIn = "",
                             Phone = "",
+                            PostalCode = "",
+                            State = "",
+                            Website = "",
+                            WorkJson = "[]",
                             YearsExperience = ""
                         });
                 });

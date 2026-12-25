@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, download, messageOf, type DraftText, type JobResume, type TailoredSummary } from './api'
+import { api, download, messageOf, type AtsCheck, type DraftText, type JobResume, type TailoredSummary } from './api'
 
 export function ResumePage({ jobId, openJob }: { jobId?: number; openJob: (id?: number) => void }) {
   return jobId === undefined ? <ResumeList openJob={openJob} /> : <JobResumeView key={jobId} jobId={jobId} back={() => openJob()} />
@@ -85,11 +85,15 @@ function KeyCard() {
 function JobResumeView({ jobId, back }: { jobId: number; back: () => void }) {
   const [job, setJob] = useState<JobResume>()
   const [keep, setKeep] = useState<string[]>([])
+  const [edited, setEdited] = useState<Record<string, string>>({})
+  const [skills, setSkills] = useState('')
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
 
   function show(next: JobResume) {
     setJob(next)
+    setEdited(Object.fromEntries((next.tailored ? texts(next) : []).filter((t) => t.edited !== null).map((t) => [t.id, t.edited!])))
+    setSkills(next.tailored?.draft.skills.join(', ') ?? '')
     setKeep(next.tailored ? texts(next).filter((t) => t.useOriginal).map((t) => t.id) : [])
   }
   useEffect(() => {
@@ -112,12 +116,14 @@ function JobResumeView({ jobId, back }: { jobId: number; back: () => void }) {
     }
   }
   const create = () => run('Writing the draft. This can take a minute or two.', async () => show(await api<JobResume>(`/jobs/${jobId}/resume`, 'POST')))
-  const approve = (id: number) => run('Saving…', async () => show(await api<JobResume>(`/resumes/${id}/approve`, 'POST', { keepOriginal: keep })))
+  const approve = (id: number) => run('Saving…', async () => show(await api<JobResume>(`/resumes/${id}/approve`, 'POST', { keepOriginal: keep, edited, skills: skills.split(',') })))
+  const edit = (id: string, text: string | null) =>
+    setEdited((all) => (text === null ? Object.fromEntries(Object.entries(all).filter(([key]) => key !== id)) : { ...all, [id]: text }))
   const toggle = (id: string) => setKeep((k) => (k.includes(id) ? k.filter((x) => x !== id) : [...k, id]))
 
   const t = job?.tailored
   const d = t?.draft
-  const changed = !!job && !!t && texts(job).some((x) => x.useOriginal !== keep.includes(x.id))
+  const changed = !!job && !!t && (texts(job).some((x) => x.useOriginal !== keep.includes(x.id) || (x.edited ?? undefined) !== edited[x.id]) || skills !== t.draft.skills.join(', '))
   const needsApproval = !t?.approvedAt || changed
   const shown = d?.requirements.filter((r) => r.evidence).length ?? 0
 
@@ -132,6 +138,7 @@ function JobResumeView({ jobId, back }: { jobId: number; back: () => void }) {
       )}
       {error && <p role="alert">{error}</p>}
       <p role="status">{busy}</p>
+      {job && <FreeCheck jobId={jobId} />}
       {job && (
         <section className="card">
           <h2>{t ? 'Write a new draft' : 'Write a draft'}</h2>
@@ -171,9 +178,10 @@ function JobResumeView({ jobId, back }: { jobId: number; back: () => void }) {
 
           <section className="card">
             <h2>Review the wording</h2>
-            <p className="hint">Made from {t.resumeName}. Check that every line is true. Tick a box to keep your own words.</p>
-            {d.summary && <><h3>Summary</h3><ul><Wording text={d.summary} keep={keep} toggle={toggle} /></ul></>}
-            {d.skills.length > 0 && <><h3>Skills</h3><p>{d.skills.join(', ')}</p></>}
+            <p className="hint">Made from {t.resumeName}. Check that every line is true. Tick a box to keep your own words, or type a line yourself.</p>
+            {d.summary && <><h3>Summary</h3><ul><Wording text={d.summary} keep={keep} toggle={toggle} typed={edited[d.summary.id]} edit={edit} /></ul></>}
+            <h3>Skills</h3>
+            <textarea rows={2} aria-label="Skills, separated by commas" value={skills} onChange={(e) => setSkills(e.target.value)} />
             {d.sections.map((s, i) => (
               <div key={i}>
                 <h3>{s.heading}</h3>
@@ -181,7 +189,7 @@ function JobResumeView({ jobId, back }: { jobId: number; back: () => void }) {
                   <div key={j}>
                     <strong>{e.title}</strong>
                     {e.details && <div className="hint">{e.details}</div>}
-                    <ul>{e.bullets.map((b) => <Wording key={b.id} text={b} keep={keep} toggle={toggle} />)}</ul>
+                    <ul>{e.bullets.map((b) => <Wording key={b.id} text={b} keep={keep} toggle={toggle} typed={edited[b.id]} edit={edit} />)}</ul>
                   </div>
                 ))}
               </div>
@@ -196,7 +204,10 @@ function JobResumeView({ jobId, back }: { jobId: number; back: () => void }) {
             <div className="actions">
               {needsApproval && <button className="primary" disabled={!!busy} onClick={() => approve(t.id)}>I checked it, approve</button>}
               {!needsApproval && (
-                <button className="primary" disabled={!!busy} onClick={() => run('Making the file…', () => download(`/resumes/${t.id}/file`))}>Download Word file</button>
+                <>
+                  <button className="primary" disabled={!!busy} onClick={() => run('Making the file…', () => download(`/resumes/${t.id}/file`))}>Download Word file</button>
+                  <button disabled={!!busy} onClick={() => run('Making the file…', () => download(`/resumes/${t.id}/pdf`))}>Download PDF</button>
+                </>
               )}
             </div>
             <p className="hint">This draft cost about ${t.costUsd.toFixed(2)}.</p>
@@ -207,12 +218,45 @@ function JobResumeView({ jobId, back }: { jobId: number; back: () => void }) {
   )
 }
 
-function Wording({ text, keep, toggle }: { text: DraftText; keep: string[]; toggle: (id: string) => void }) {
+function FreeCheck({ jobId }: { jobId: number }) {
+  const [check, setCheck] = useState<AtsCheck>()
+  const [error, setError] = useState('')
+  useEffect(() => {
+    api<AtsCheck>(`/jobs/${jobId}/ats`).then(setCheck).catch((e) => setError(messageOf(e)))
+  }, [jobId])
+  return (
+    <section className="card">
+      <h2>Free check of your main resume</h2>
+      {error && <p>{error}</p>}
+      {check && (check.score === null ? <p>This listing names too few known skill words to give a score.</p> : (
+        <>
+          <p>Estimated ATS keyword score: <strong className="score">{check.score}%</strong></p>
+          {check.found.length > 0 && <p>In your resume: {check.found.join(', ')}</p>}
+          {check.missing.length > 0 && <p>Not found: {check.missing.join(', ')}</p>}
+        </>
+      ))}
+      <p className="hint">Runs on your computer and sends nothing. It only looks for known skill words. A draft by Claude checks the job's real requirements.</p>
+    </section>
+  )
+}
+
+function Wording({ text, keep, toggle, typed, edit }: {
+  text: DraftText; keep: string[]; toggle: (id: string) => void; typed: string | undefined; edit: (id: string, text: string | null) => void
+}) {
   const original = keep.includes(text.id)
   const same = text.text === text.original
+  const current = original ? text.original : text.text
+  if (typed !== undefined)
+    return (
+      <li>
+        <textarea rows={3} maxLength={1000} aria-label="Your wording" value={typed} onChange={(e) => edit(text.id, e.target.value)} />
+        <div className="hint">These words are used exactly as you type them. Leave it blank to drop the line.</div>
+        <button onClick={() => edit(text.id, null)}>Undo my typing</button>
+      </li>
+    )
   return (
     <li>
-      {original ? text.original : text.text}
+      {current} <button className="small" aria-label={`Edit: ${current}`} onClick={() => edit(text.id, current)}>Edit</button>
       {text.note ? <div className="hint">{text.note}</div> : !same && (
         <>
           {!original && text.original && <div className="hint">Yours: {text.original}</div>}

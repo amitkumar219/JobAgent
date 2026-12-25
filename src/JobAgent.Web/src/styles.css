@@ -42,6 +42,13 @@ a { color: var(--accent); }
 .actions button { padding: 4px 12px; font-size: 0.9rem; }
 .score { color: var(--accent); font-size: 1.1rem; }
 input[type='file'] { display: block; margin-top: 6px; max-width: 100%; }
+textarea { display: block; width: 100%; margin-top: 4px; font: inherit; color: inherit; resize: vertical; }
+textarea, .answer input, .answer select { padding: 9px 11px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
+.answer { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.answer input, .answer select { flex: 1 1 220px; min-width: 0; }
+.small { padding: 1px 9px; font-size: 0.85rem; }
+.entry { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; }
+details.card summary { font-weight: 600; }
 .grid input, .grid select { padding: 9px 11px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); }
 button { padding: 8px 14px; border: 1px solid var(--line); border-radius: 6px; background: var(--card); cursor: pointer; }
 button:disabled { opacity: 0.55; cursor: default; }

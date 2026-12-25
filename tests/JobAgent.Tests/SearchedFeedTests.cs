@@ -99,6 +99,58 @@ public sealed class SearchedFeedTests : HttpMessageHandler
     }
 
     [Fact]
+    public async Task Oracle_uses_the_place_filter_and_finds_closed_jobs()
+    {
+        const string job = """{{"Id":"{0}","Title":"Software Engineer","PrimaryLocation":"{1}"}}""";
+        _pages["selectedLocationsFacet=300"] = $$"""{"items":[{"requisitionList":[{{string.Format(job, "R1", "Pune, India")}},{{string.Format(job, "R2", "Berlin, Germany")}}]}]}""";
+        _pages["finder=findReqs"] = """{"items":[{"requisitionList":[],"locationsFacet":[{"Id":300,"Name":"India"}]}]}""";
+        _pages["%22R1%22"] = """{"items":[{"Id":"R1","Title":"Software Engineer","PrimaryLocation":"Pune, India","ExternalDescriptionStr":"<p>C#</p>","ExternalPostedStartDate":"2026-12-01T00:00:00Z"}]}""";
+        _pages["%22R9%22"] = """{"items":[]}""";
+        var result = await Feeds.ReadAsync(FeedType.Oracle, "acme.fa.us2.oraclecloud.com/CX_1", Query(("R9", "https://x.example/R9")));
+        var found = Assert.Single(result.Jobs);
+        Assert.Equal(("R1", "Pune, India", "C#", "https://acme.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/job/R1"),
+            (found.ExternalId, found.Location, found.Description, found.Url));
+        Assert.Equal(["R9"], result.Closed!);
+    }
+
+    [Fact]
+    public async Task Amazon_is_searched_by_country()
+    {
+        _pages["Software%20Engineer&country=IND"] = """
+            {"jobs":[{"id_icims":"11","title":"Software Engineer","city":"Pune","state":"MH","country_code":"IND","job_path":"/en/jobs/11/se","description":"Build","basic_qualifications":"C#","posted_date":"December 1, 2026"}]}
+            """;
+        _pages["base_query=12"] = """{"jobs":[]}""";
+        var result = await Feeds.ReadAsync(FeedType.Amazon, "amazon", Query(("12", "https://www.amazon.jobs/en/jobs/12")));
+        var job = Assert.Single(result.Jobs);
+        Assert.Equal(("11", "Pune, MH, India", "https://www.amazon.jobs/en/jobs/11/se"), (job.ExternalId, job.Location, job.Url));
+        Assert.Equal(new DateOnly(2026, 12, 1), DateOnly.FromDateTime(job.PostedAt!.Value.UtcDateTime));
+        Assert.Equal(["12"], result.Closed!);
+    }
+
+    [Fact]
+    public async Task A_company_site_is_read_through_its_sitemap_and_its_robots_rules_are_kept()
+    {
+        const string site = "https://careers.acme.example";
+        _pages["/robots.txt"] = $"User-agent: *\nDisallow: /en/job/3\nSitemap: {site}/sitemap.xml\nSitemap: https://evil.example/map.xml";
+        _pages["/sitemap.xml"] = $"<urlset><url><loc>{site}/en/job/1/Software-Engineer</loc></url><url><loc>{site}/en/job/2/Accountant</loc></url>"
+            + $"<url><loc>{site}/en/job/3/Software-Engineer</loc></url><url><loc>https://evil.example/en/job/4/Software-Engineer</loc></url></urlset>";
+        _pages["/en/job/1/"] = """
+            <script type="application/ld+json">{"@context":"https://schema.org","@type":"JobPosting","title":"Software Engineer","description":"&lt;p&gt;C# &amp;amp; SQL&lt;/p&gt;",
+            "datePosted":"2026-12-01","jobLocation":{"address":{"addressLocality":"Pune","addressCountry":"IN"}}}</script>
+            """;
+        await Feeds.CheckAsync(FeedType.Website, "careers.acme.example/en");
+        _asked.Clear();
+        var result = await Feeds.ReadAsync(FeedType.Website, "careers.acme.example/en", Query(("/en/job/9/Old", site + "/en/job/9/Old")));
+        var job = Assert.Single(result.Jobs);
+        Assert.Equal(("/en/job/1/Software-Engineer", "Software Engineer", "Pune, India", "C# & SQL"), (job.ExternalId, job.Title, job.Location, job.Description));
+        Assert.Equal(["/en/job/9/Old"], result.Closed!);
+        Assert.DoesNotContain(_asked, a => a.Contains("/job/2/") || a.Contains("/job/3/") || a.Contains("/job/4/") || a.Contains("map.xml") && !a.Contains("sitemap"));
+
+        _pages["/en/job/1/"] = "<h1>No data</h1>";
+        await Assert.ThrowsAsync<HttpRequestException>(() => Feeds.CheckAsync(FeedType.Website, "careers.acme.example/en"));
+    }
+
+    [Fact]
     public async Task Companies_that_do_not_exist_are_refused()
     {
         _pages["companies/Nobody/"] = """{"totalFound":0,"content":[]}""";

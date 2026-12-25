@@ -1,3 +1,4 @@
+using JobAgent.Core;
 using JobAgent.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 

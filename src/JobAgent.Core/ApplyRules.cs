@@ -21,6 +21,8 @@ public record ApplyFacts
     public required bool ResumeApproved { get; init; }
     public required int UnansweredQuestions { get; init; }
     public required bool HasSalaryOrLegalQuestion { get; init; }
+    /// <summary>Every such question was answered with the text the user saved for exactly that question.</summary>
+    public bool SensitiveAnswersSaved { get; init; }
     public required bool HasSecurityCheck { get; init; }
 }
 
@@ -44,7 +46,7 @@ public static class ApplyRules
         var ask = new List<string>();
         if (!facts.ResumeApproved) ask.Add("The resume for this job is not approved yet.");
         if (facts.UnansweredQuestions > 0) ask.Add($"{facts.UnansweredQuestions} question(s) have no saved answer.");
-        if (facts.HasSalaryOrLegalQuestion) ask.Add("There is a salary question or legal declaration.");
+        if (facts.HasSalaryOrLegalQuestion && !(settings.TrustSavedAnswers && facts.SensitiveAnswersSaved)) ask.Add("There is a salary question or legal declaration.");
         if (facts.MatchScore < settings.MinMatchScore)
             ask.Add($"The match score {facts.MatchScore}% is below your minimum of {settings.MinMatchScore}%.");
         if (!settings.AutoSubmit) ask.Add("Automatic submit is turned off.");

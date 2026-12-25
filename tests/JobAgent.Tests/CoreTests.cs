@@ -59,6 +59,35 @@ public class CoreTests
     };
     private static readonly AgentSettings Auto = new() { AutoSubmit = true };
 
+    [Theory]
+    [InlineData(false, false, ApplyAction.AskUser)]
+    [InlineData(true, false, ApplyAction.AskUser)]
+    [InlineData(false, true, ApplyAction.AskUser)]
+    [InlineData(true, true, ApplyAction.Submit)]
+    public void Saved_legal_answers_count_only_with_permission(bool trust, bool saved, ApplyAction expected) =>
+        Assert.Equal(expected, ApplyRules.Decide(Good with { HasSalaryOrLegalQuestion = true, SensitiveAnswersSaved = saved },
+            new() { AutoSubmit = true, TrustSavedAnswers = trust }).Action);
+
+    [Fact]
+    public void History_answers_never_guess()
+    {
+        var job = new WorkEntry("Tester", "Acme", "Pune", "2020-01", "2022-03", false, "");
+        Assert.Equal(("Tester", "01", "2022", "03/2022"), (HistoryAnswers.Find(job, "Job Title*"), HistoryAnswers.Find(job, "From month"), HistoryAnswers.Find(job, "To year"), HistoryAnswers.Find(job, "End date")));
+        foreach (var label in new[] { "I currently work here", "Role Description", "Reason for leaving", "Salary" }) Assert.Null(HistoryAnswers.Find(job, label));
+        Assert.Null(HistoryAnswers.Find(job with { Current = true, End = "" }, "To month"));
+        Assert.Null(HistoryAnswers.Find(new EducationEntry("Pune University", "", "", "2016", "2020", ""), "From month"));
+    }
+
+    [Fact]
+    public void Robots_rules_use_the_longest_match_and_their_own_group()
+    {
+        var rules = new RobotsRules("User-agent: *\nDisallow: /jobs/\nAllow: /jobs/open\nDisallow: /*.pdf$\n\nUser-agent: other\nDisallow: /");
+        bool Allows(string path) => rules.Allows("https://acme.example" + path);
+        Assert.Equal((false, true, false, true, true), (Allows("/jobs/1"), Allows("/jobs/open/1"), Allows("/a.pdf"), Allows("/a.pdf?x=1"), Allows("/")));
+        Assert.False(new RobotsRules("User-agent: *\nAllow: /\nUser-agent: JobAgent\nDisallow: /").Allows("https://acme.example/x"));
+        Assert.True(new RobotsRules("").Allows("https://acme.example/x"));
+    }
+
     public static TheoryData<ApplyFacts, ApplyAction> Cases => new()
     {
         { Good, ApplyAction.Submit },

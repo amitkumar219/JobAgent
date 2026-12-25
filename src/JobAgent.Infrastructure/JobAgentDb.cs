@@ -54,7 +54,9 @@ public class JobAgentDb(DbContextOptions<JobAgentDb> options) : DbContext(option
             e.Property(x => x.Url).HasMaxLength(1000);
             e.Property(x => x.Reasons).HasMaxLength(1000);
             e.HasIndex(x => new { x.SourceId, x.ExternalId }).IsUnique();
+            e.Property(x => x.QueueNote).HasMaxLength(500);
             e.HasIndex(x => new { x.Status, x.Score });
+            e.HasIndex(x => x.Queue);
         });
         model.Entity<SearchPreferences>(e =>
         {
@@ -74,6 +76,9 @@ public class JobAgentDb(DbContextOptions<JobAgentDb> options) : DbContext(option
         {
             e.Property(x => x.Id).ValueGeneratedNever();
             foreach (var p in e.Metadata.GetProperties().Where(p => p.ClrType == typeof(string))) p.SetMaxLength(200);
+            foreach (var json in new[] { nameof(UserProfile.WorkJson), nameof(UserProfile.EducationJson) })
+                e.Property<string>(json).HasMaxLength(-1).HasDefaultValue("[]");
+            e.Ignore(x => x.Work).Ignore(x => x.Education);
             e.HasData(new UserProfile());
         });
         model.Entity<SavedAnswer>(e =>

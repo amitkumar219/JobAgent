@@ -30,6 +30,10 @@ builder.Services.AddScoped<AlertService>();
 builder.Services.AddHttpClient<ClaudeResumeWriter>(http => http.Timeout = TimeSpan.FromMinutes(5));
 builder.Services.AddScoped<ResumeService>();
 builder.Services.AddScoped<ApplyService>();
+builder.Services.AddScoped<QueueService>();
+builder.Services.AddSingleton<IPdfPrinter, ChromePdfPrinter>();
+builder.Services.AddSingleton<QueueWorker>();
+builder.Services.AddHostedService(s => s.GetRequiredService<QueueWorker>());
 builder.Services.AddSingleton<IDesktopAlerts, WindowsAlerts>();
 builder.Services.AddSingleton(s => new AutoStart(s.GetRequiredService<IHostEnvironment>()));
 builder.Services.AddSingleton<JobMonitor>();
@@ -38,8 +42,17 @@ builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Ad
 
 var app = builder.Build();
 
-using (var scope = app.Services.CreateScope())
+try
+{
+    using var scope = app.Services.CreateScope();
     await scope.ServiceProvider.GetRequiredService<JobAgentDb>().Database.MigrateAsync();
+}
+catch (Exception) when (background)
+{
+    // Nobody sees an error of a hidden start, so a notification says it.
+    app.Services.GetRequiredService<IDesktopAlerts>().Show("Job Agent could not start", "The database did not open. Start Job Agent yourself to see the reason.");
+    return;
+}
 
 // The practice career site has its own address, so the vault treats it as a separate site.
 var practiceUrl = app.Configuration["PracticeUrl"] ?? "http://localhost:5211";
@@ -94,15 +107,54 @@ api.MapPut("/settings", async (SettingsInput input, JobAgentDb db, TimeProvider 
     if (input.DailyLimit is < 1 or > 25) throw new UserInputException("The daily limit must be 1 to 25.");
     var settings = await db.Settings.SingleAsync(ct);
     (settings.AutoSubmit, settings.MinMatchScore, settings.DailyLimit) = (input.AutoSubmit, input.MinMatchScore, input.DailyLimit);
+    settings.TrustSavedAnswers = input.TrustSavedAnswers ?? settings.TrustSavedAnswers;
     db.Activity.Add(new ActivityEntry
     {
         At = clock.GetUtcNow(),
         Action = "Rules changed",
-        Detail = $"Automatic submit {(input.AutoSubmit ? "on" : "off")}, minimum {input.MinMatchScore}%, limit {input.DailyLimit} a day",
+        Detail = $"Automatic submit {(input.AutoSubmit ? "on" : "off")}, saved legal answers {(settings.TrustSavedAnswers ? "allowed" : "ask me")}, minimum {input.MinMatchScore}%, limit {input.DailyLimit} a day",
     });
     await db.SaveChangesAsync(ct);
     return settings;
 });
+
+api.MapGet("/queue", async (QueueService queue, QueueWorker worker, CancellationToken ct) =>
+    new QueueView(worker.Paused, worker.Message, await queue.ListAsync(ct)));
+
+api.MapPut("/queue/settings", async (QueueInput input, JobAgentDb db, QueueWorker worker, TimeProvider clock, CancellationToken ct) =>
+{
+    var settings = await db.Settings.SingleAsync(ct);
+    (settings.AutoQueue, settings.AutoTailor, settings.AutoApprove, settings.RunQueue) = (input.AutoQueue, input.AutoTailor, input.AutoApprove, input.RunQueue);
+    static string On(bool on) => on ? "on" : "off";
+    db.Activity.Add(new ActivityEntry
+    {
+        At = clock.GetUtcNow(),
+        Action = "Queue changed",
+        Detail = $"Add matches {On(input.AutoQueue)}, write drafts {On(input.AutoTailor)}, approve drafts {On(input.AutoApprove)}, open applications {On(input.RunQueue)}",
+    });
+    await db.SaveChangesAsync(ct);
+    worker.Resume();
+    return settings;
+});
+
+api.MapPost("/queue/resume", (QueueWorker worker) =>
+{
+    worker.Resume();
+    return Results.NoContent();
+});
+
+// Closes the open application and goes on with the next one.
+api.MapPost("/queue/skip", async (AgentRunner agent) =>
+{
+    await agent.StopAsync();
+    return agent.State;
+});
+
+api.MapPost("/jobs/{id:int}/queue", async (int id, QueueService queue, CancellationToken ct) =>
+    await queue.AddAsync(id, ct) ? Results.NoContent() : Results.NotFound());
+
+api.MapDelete("/jobs/{id:int}/queue", async (int id, QueueService queue, CancellationToken ct) =>
+    await queue.RemoveAsync(id, ct) ? Results.NoContent() : Results.NotFound());
 
 api.MapPost("/decision", async (DecisionRequest request, DecisionService decisions, CancellationToken ct) =>
     await decisions.DecideAsync(request, ct));
@@ -161,7 +213,7 @@ api.MapGet("/jobs/{id:int}/apply", async (int id, ApplyService applying, Cancell
 api.MapPost("/jobs/{id:int}/apply", async (int id, ApplyInput input, ApplyService applying, AgentRunner agent, CancellationToken ct) =>
 {
     if (await applying.StartAsync(id, input.ApproveAccount, ct) is not { } start) return Results.NotFound();
-    await agent.StartAsync(start.Url, start.Tailored, new AgentJob(id, start.Title));
+    await agent.StartAsync(start.Url, start.Tailored, new AgentJob(id, start.Title, start.Assisted));
     return Results.Ok(agent.State);
 });
 
@@ -171,13 +223,17 @@ api.MapPost("/agent/continue", (AgentRunner agent) =>
     return agent.State;
 });
 
-api.MapPost("/agent/stop", async (AgentRunner agent) =>
+api.MapPost("/agent/stop", async (AgentRunner agent, QueueWorker worker) =>
 {
+    // Otherwise the queue would open the next application at once.
+    worker.Pause();
     await agent.StopAsync();
     return agent.State;
 });
 
 api.MapGet("/jobs", async (JobStatus status, JobSearchService jobs, CancellationToken ct) => await jobs.ListAsync(status, ct));
+
+api.MapPost("/jobs", async (JobInput input, JobSearchService jobs, CancellationToken ct) => new { id = await jobs.AddJobAsync(input, ct) });
 
 api.MapPut("/jobs/{id:int}/status", async (int id, StatusInput input, JobSearchService jobs, CancellationToken ct) =>
     await jobs.SetStatusAsync(id, input.Status, ct) ? Results.NoContent() : Results.NotFound());
@@ -205,7 +261,7 @@ api.MapPut("/search", async (SearchInput input, JobSearchService jobs, JobMonito
 });
 
 api.MapGet("/sources", async (JobAgentDb db, CancellationToken ct) =>
-    await db.Sources.AsNoTracking().OrderBy(s => s.Name).ToListAsync(ct));
+    await db.Sources.AsNoTracking().Where(s => s.Feed != FeedType.Manual).OrderBy(s => s.Name).ToListAsync(ct));
 
 api.MapPost("/sources", async (SourceInput input, JobSearchService jobs, JobAgentDb db, JobMonitor monitor, CancellationToken ct) =>
 {
@@ -260,16 +316,22 @@ api.MapGet("/resumes/preview", async (ResumeService resumes, CancellationToken c
 api.MapGet("/jobs/{id:int}/resume", async (int id, ResumeService resumes, CancellationToken ct) =>
     await resumes.GetAsync(id, ct) is { } view ? Results.Ok(view) : Results.NotFound());
 
+api.MapGet("/jobs/{id:int}/ats", async (int id, ResumeService resumes, CancellationToken ct) =>
+    await resumes.CheckAsync(id, ct) is { } check ? Results.Ok(check) : Results.NotFound());
+
 // Not tied to the browser request: once Claude has started, the paid draft is saved even if the page is closed.
 api.MapPost("/jobs/{id:int}/resume", async (int id, ResumeService resumes) =>
     await resumes.CreateAsync(id) is { } view ? Results.Ok(view) : Results.NotFound());
 
 api.MapPost("/resumes/{id:int}/approve", async (int id, ApproveInput input, ResumeService resumes, CancellationToken ct) =>
-    await resumes.ApproveAsync(id, input.KeepOriginal, ct) is { } view ? Results.Ok(view) : Results.NotFound());
+    await resumes.ApproveAsync(id, input.KeepOriginal, ct, input.Edited, input.Skills) is { } view ? Results.Ok(view) : Results.NotFound());
 
 api.MapGet("/resumes/{id:int}/file", async (int id, ResumeService resumes, CancellationToken ct) =>
     await resumes.FileAsync(id, ct) is { } file
         ? Results.File(file.File, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", file.Name) : Results.NotFound());
+
+api.MapGet("/resumes/{id:int}/pdf", async (int id, ResumeService resumes, IPdfPrinter printer, CancellationToken ct) =>
+    await resumes.PdfAsync(id, printer, ct) is { } file ? Results.File(file.File, "application/pdf", file.Name) : Results.NotFound());
 
 api.MapGet("/ai-key", (ClaudeResumeWriter writer) => new { saved = writer.HasKey });
 
@@ -293,7 +355,8 @@ catch (IOException) when (!background)
 }
 catch (IOException) { /* Already running. */ }
 
-record ApproveInput(string[]? KeepOriginal);
+record ApproveInput(string[]? KeepOriginal, Dictionary<string, string>? Edited, string[]? Skills);
+record QueueInput(bool AutoQueue, bool AutoTailor, bool AutoApprove, bool RunQueue);
 record KeyInput(string? Key);
 record StatusInput(JobStatus Status);
 record SourceInput(string? Name, string? Url);
@@ -304,4 +367,4 @@ record ApplyInput(bool ApproveAccount);
 record PasswordInput(string? Password);
 record AppInput(bool AutoStart, bool Desktop);
 record AccountInput(string? CompanyName, string? SiteUrl, string? LoginEmail, string? Password, bool Approved);
-record SettingsInput(bool AutoSubmit, int MinMatchScore, int DailyLimit);
+record SettingsInput(bool AutoSubmit, int MinMatchScore, int DailyLimit, bool? TrustSavedAnswers);

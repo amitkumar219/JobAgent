@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useState, type FormEvent } from 'react'
 import { api, messageOf, type Job, type JobStatus, type Monitor } from './api'
 
 const views: [JobStatus, string][] = [['New', 'New'], ['Saved', 'Saved'], ['Applied', 'Applied'], ['Hidden', 'Hidden']]
@@ -48,6 +48,11 @@ export function JobsPage({ openResume, openApply }: { openResume: (jobId: number
   }
 
   const check = () => run(async () => setMonitor(await api<Monitor>('/monitor/check', 'POST')))
+  const queue = (job: Job) =>
+    run(async () => {
+      await api(`/jobs/${job.id}/queue`, job.queued ? 'DELETE' : 'POST')
+      setJobs(await load())
+    })
   const move = (job: Job, status: JobStatus) =>
     run(async () => {
       await api(`/jobs/${job.id}/status`, 'PUT', { status })
@@ -92,7 +97,8 @@ export function JobsPage({ openResume, openApply }: { openResume: (jobId: number
                 </div>
                 <div className="actions">
                   {(view === 'New' || view === 'Saved') && !j.closed && <button className="primary" onClick={() => openApply(j.id)}>Apply</button>}
-                  {view !== 'Hidden' && <button onClick={() => openResume(j.id)}>Tailor resume</button>}
+                  {(view === 'New' || view === 'Saved') && !j.closed && <button onClick={() => queue(j)}>{j.queued ? 'Take out of queue' : 'Add to queue'}</button>}
+                  {view !== 'Hidden' && <button onClick={() => openResume(j.id)}>Check or tailor resume</button>}
                   {view !== 'Saved' && view !== 'Applied' && <button onClick={() => move(j, 'Saved')}>Save</button>}
                   {view !== 'Applied' && <button onClick={() => move(j, 'Applied')}>I applied</button>}
                   {view === 'New' && <button onClick={() => move(j, 'Hidden')}>Hide</button>}
@@ -103,6 +109,51 @@ export function JobsPage({ openResume, openApply }: { openResume: (jobId: number
           </ul>
         </>
       )}
+      <AddJob added={() => { setJobs(undefined); setView('Saved'); if (view === 'Saved') void run(async () => setJobs(await load())) }} />
     </>
+  )
+}
+
+const empty = { company: '', title: '', location: '', url: '', description: '' }
+
+function AddJob({ added }: { added: () => void }) {
+  const [entry, setEntry] = useState(empty)
+  const [error, setError] = useState('')
+  async function add(event: FormEvent) {
+    event.preventDefault()
+    setError('')
+    try {
+      await api('/jobs', 'POST', entry)
+      setEntry(empty)
+      added()
+    } catch (e) {
+      setError(messageOf(e))
+    }
+  }
+  const text = (key: keyof typeof empty, label: string, max: number, type = 'text', required = true) => (
+    <label>
+      {label}
+      <input required={required} type={type} maxLength={max} value={entry[key]} onChange={(e) => setEntry({ ...entry, [key]: e.target.value })} />
+    </label>
+  )
+  return (
+    <details className="card">
+      <summary>Add a job by link</summary>
+      <form onSubmit={add}>
+        <p className="hint">For a company site that the app cannot read. The job goes to Saved, and you can tailor your resume and apply from there.</p>
+        <div className="grid">
+          {text('company', 'Company', 100)}
+          {text('title', 'Job title', 300)}
+          {text('url', 'Job address', 1000, 'url')}
+          {text('location', 'Place', 300, 'text', false)}
+        </div>
+        <label>
+          Job text, copied from the page
+          <textarea rows={6} maxLength={20000} value={entry.description} onChange={(e) => setEntry({ ...entry, description: e.target.value })} />
+        </label>
+        <button className="primary">Add job</button>
+        {error && <p role="alert">{error}</p>}
+      </form>
+    </details>
   )
 }

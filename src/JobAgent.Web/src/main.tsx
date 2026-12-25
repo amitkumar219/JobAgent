@@ -5,12 +5,13 @@ import { ActivityPage } from './ActivityPage'
 import { AgentPage } from './AgentPage'
 import { JobsPage } from './JobsPage'
 import { ProfilePage } from './ProfilePage'
+import { QueuePage } from './QueuePage'
 import { ResumePage } from './ResumePage'
 import { RulesPage } from './RulesPage'
 import { SearchPage } from './SearchPage'
 import './styles.css'
 
-const names = ['Jobs', 'Resumes', 'Search', 'Agent', 'Profile', 'Vault', 'Rules', 'Activity'] as const
+const names = ['Jobs', 'Queue', 'Resumes', 'Search', 'Agent', 'Profile', 'Vault', 'Rules', 'Activity'] as const
 type PageName = (typeof names)[number]
 
 function App() {
@@ -29,6 +30,7 @@ function App() {
   }
   const page = {
     Jobs: <JobsPage openResume={openResume} openApply={openApply} />,
+    Queue: <QueuePage openResume={openResume} openApply={openApply} />,
     Resumes: <ResumePage jobId={resumeJob} openJob={openResume} />,
     Search: <SearchPage />,
     Agent: <AgentPage key={applyJob} jobId={applyJob} openResume={openResume} />,

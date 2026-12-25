@@ -1,3 +1,4 @@
+using System.Text.Json;
 using JobAgent.Agent;
 using JobAgent.Core;
 using Microsoft.EntityFrameworkCore;
@@ -11,12 +12,13 @@ public sealed class WorkdayTests : AgentTestBase
     private FormFacts? _facts;
     private int _beforeSubmit;
 
-    private async Task<FormAgent> Start(ApplyAction action = ApplyAction.AskUser)
+    private async Task<FormAgent> Start(ApplyAction action = ApplyAction.AskUser, bool trust = false)
     {
         await OpenForm("workday");
         _answers.Add(Answer("How did you hear about us?", "Company Website"));
         return new(_page, _vault, _profile, _answers, this)
         {
+            TrustSavedAnswers = trust,
             PageTimeout = TimeSpan.FromSeconds(4), UserTimeout = TimeSpan.FromSeconds(15),
             Decide = (facts, _) =>
             {
@@ -137,9 +139,85 @@ public sealed class WorkdayTests : AgentTestBase
         await SaveLogin(null);
         var agent = await Start();
         await agent.RunAsync(Job("salary=1&robot=1"));
-        Assert.Equal(new FormFacts(0, true, true), _facts);
+        Assert.Equal(new FormFacts(0, true, true, true), _facts);
         Assert.False(agent.PressedSubmit);
         Assert.Equal(0, await Log<int>("submits"));
+    }
+
+    private void SaveHistory()
+    {
+        _profile.WorkJson = JsonSerializer.Serialize<WorkEntry[]>(
+        [
+            new("Tester", "Example Ltd", "Pune", "2022-04", "", true, "Tests forms"),
+            new("Trainee", "Other Ltd", "Pune", "2020-01", "2022-03", false, "Learned"),
+        ]);
+        _profile.EducationJson = JsonSerializer.Serialize<EducationEntry[]>([new("Pune University", "B.Tech", "", "2016", "2020", "")]);
+    }
+
+    [Fact]
+    public async Task History_adds_one_panel_for_each_saved_job_and_degree()
+    {
+        await SaveLogin(null);
+        SaveHistory();
+        await (await Start()).RunAsync(Job("history=1"));
+        Assert.Equal(AgentStatus.ReadyForReview, _log.Last().Status);
+        Assert.Equal(3, await Log<int>("panels"));
+        async Task<string> Got(string id) => await Log<string>($"answers['{id}']");
+        Assert.Equal(("Tester", "Example Ltd", "04", "2022", "Tests forms"), (await Got("w1-title"), await Got("w1-company"), await Got("w1-from-month"), await Got("w1-from-year"), await Got("w1-text")));
+        Assert.True(await Log<bool>("answers['w1-now']"));
+        Assert.False(await Log<bool>("answers['w2-now']"));
+        Assert.Equal(("Trainee", "03", "2022"), (await Got("w2-title"), await Got("w2-end-month"), await Got("w2-end-year")));
+        Assert.Equal("Pune University", await Got("e1-school"));
+        Assert.Equal(new FormFacts(0, false, false), _facts);
+        Assert.All(_fields.Where(f => f.Label.StartsWith("Work experience")), f => Assert.Equal("", f.Kind));
+    }
+
+    [Fact]
+    public async Task History_read_by_the_site_is_completed_and_never_added_twice()
+    {
+        await SaveLogin(null);
+        SaveHistory();
+        await (await Start()).RunAsync(Job("history=1&parsed=1"));
+        Assert.Equal(AgentStatus.ReadyForReview, _log.Last().Status);
+        // Only the empty education section gets a panel.
+        Assert.Equal(1, await Log<int>("panels"));
+        Assert.Equal(("Tests forms", "04"), (await Log<string>("answers['w1-text']"), await Log<string>("answers['w1-from-month']")));
+    }
+
+    [Fact]
+    public async Task Saved_ticks_are_used_only_for_the_exact_question()
+    {
+        await SaveLogin(null);
+        _answers.Add(Answer("Which shifts can you work?", "Day"));
+        await (await Start()).RunAsync(Job("ticks=1"));
+        Assert.Equal((true, false), (await Log<bool>("answers.day"), await Log<bool>("answers.night")));
+        Assert.Equal(new FormFacts(0, true, false, true), _facts);
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task Personal_page_passes_alone_only_with_permission_and_a_saved_answer(bool trust, bool saved)
+    {
+        await SaveLogin(null);
+        if (saved) _answers.Add(Answer("I accept the terms", "Yes"));
+        var run = (await Start(trust: trust)).RunAsync(Job("personal=1"));
+        if (trust && saved)
+        {
+            await run;
+            Assert.DoesNotContain(_log, l => l.Status == AgentStatus.NeedsYou);
+            Assert.Equal(new FormFacts(0, true, false, true), _facts);
+            return;
+        }
+        await Asked(run, "Voluntary Disclosures");
+        Assert.Equal(saved, await _page.Locator("#agree").IsCheckedAsync());
+        Assert.Null(_facts);
+        if (!saved) _answers.Add(Answer("I accept the terms", "Yes"));
+        _continue = true;
+        await run;
+        Assert.Equal(AgentStatus.ReadyForReview, _log.Last().Status);
+        Assert.True(await Log<bool>("answers.agree"));
     }
 
     [Fact]

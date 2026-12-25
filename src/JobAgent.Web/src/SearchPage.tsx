@@ -112,7 +112,7 @@ function SourcesCard() {
         </label>
       ))}
       <form onSubmit={add}>
-        <p className="hint">Add any company whose job pages are on Workday, Greenhouse, Lever, Ashby or SmartRecruiters. Workday and SmartRecruiters are searched with your first 5 job titles.</p>
+        <p className="hint">Add the job page of any company. Workday, Greenhouse, Lever, Ashby, SmartRecruiters, Oracle and Amazon are read directly. Other sites work if they publish their jobs for search engines; you are told at once if one does not. Large sites are searched with your first 5 job titles.</p>
         <div className="grid">
           <label>
             Company name
@@ -179,7 +179,7 @@ function AppCard() {
           <p className="hint">It runs hidden and checks for jobs every 6 hours. Open this address any time to see it.</p>
           <label className="check">
             <input type="checkbox" checked={app.desktop} disabled={busy} onChange={(e) => save({ ...app, desktop: e.target.checked })} />
-            Show a Windows notification for new matches
+            Show a Windows notification for new matches and when the agent needs me
           </label>
           <div className="actions">
             <button disabled={busy} onClick={() => run(() => api('/alerts/desktop-test', 'POST'), 'Sent. If nothing appears, check Notifications in Windows Settings.')}>

@@ -90,18 +90,35 @@ public class JobMatcherTests
         Assert.Equal(score, new JobMatcher(Search(years: years)).Match("Software Engineer", "Pune", "3-6 years experience")!.Score);
 
     [Theory]
-    [InlineData("https://jobs.lever.co/Acme/123", true)]
-    [InlineData("https://job-boards.greenhouse.io/acme", true)]
-    [InlineData("https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/x", true)]
-    [InlineData("https://acme.wd5.myworkdayjobs.com/", false)]
-    [InlineData("https://acme.wd5.myworkdayjobs.com.evil.example/Careers", false)]
-    [InlineData("https://jobs.ashbyhq.com/Acme", true)]
-    [InlineData("https://jobs.smartrecruiters.com/AcmeGroup/123", true)]
-    [InlineData("https://jobs.lever.co.evil.example/acme", false)]
-    [InlineData("https://jobs.lever.co/", false)]
-    [InlineData("http://localhost/acme", false)]
-    public void Only_known_job_boards_can_be_added(string url, bool expected) =>
-        Assert.Equal(expected, JobFeeds.TryParseBoard(url, out _, out _));
+    [InlineData("https://jobs.lever.co/Acme/123", FeedType.Lever, "acme")]
+    [InlineData("https://jobs.eu.lever.co/acme", FeedType.LeverEu, "acme")]
+    [InlineData("https://job-boards.greenhouse.io/acme", FeedType.Greenhouse, "acme")]
+    [InlineData("https://job-boards.eu.greenhouse.io/acme", FeedType.GreenhouseEu, "acme")]
+    [InlineData("https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/x", FeedType.Workday, "acme.wd5/Careers")]
+    [InlineData("https://wd5.myworkdaysite.com/en-US/recruiting/acme/Careers", FeedType.Workday, "wd5:acme/Careers")]
+    [InlineData("https://jobs.ashbyhq.com/Acme", FeedType.Ashby, "Acme")]
+    [InlineData("https://jobs.smartrecruiters.com/AcmeGroup/123", FeedType.SmartRecruiters, "AcmeGroup")]
+    [InlineData("https://acme.fa.us2.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX_1/jobs", FeedType.Oracle, "acme.fa.us2.oraclecloud.com/CX_1")]
+    [InlineData("https://www.amazon.jobs/en/search", FeedType.Amazon, "amazon")]
+    [InlineData("https://careers.acme.example/global/en", FeedType.Website, "careers.acme.example/global/en")]
+    // Addresses that only look like a known system are read as an ordinary site.
+    [InlineData("https://acme.wd5.myworkdayjobs.com.evil.example/Careers", FeedType.Website, "acme.wd5.myworkdayjobs.com.evil.example/Careers")]
+    [InlineData("https://jobs.lever.co.evil.example/acme", FeedType.Website, "jobs.lever.co.evil.example/acme")]
+    public void A_company_address_gives_its_job_system(string url, FeedType feed, string token)
+    {
+        Assert.True(JobFeeds.TryParseBoard(url, out var foundFeed, out var foundToken));
+        Assert.Equal((feed, token), (foundFeed, foundToken));
+    }
+
+    [Theory]
+    [InlineData("https://acme.wd5.myworkdayjobs.com/")]
+    [InlineData("https://jobs.lever.co/")]
+    [InlineData("http://careers.acme.example/")]
+    [InlineData("https://localhost/acme")]
+    [InlineData("https://192.168.1.1/jobs")]
+    [InlineData("https://careers.acme.example:8443/jobs")]
+    [InlineData("https://acme.fa.us2.oraclecloud.com/")]
+    public void Unusable_addresses_are_refused(string url) => Assert.False(JobFeeds.TryParseBoard(url, out _, out _));
 
     [Fact]
     public void Daily_email_is_due_once_after_the_chosen_hour()
@@ -203,6 +220,22 @@ public sealed class JobSearchTests : HttpMessageHandler, IAsyncLifetime
         Assert.Single(await _jobs.ListAsync(JobStatus.Applied));
         await _jobs.SetStatusAsync(job.Id, JobStatus.Saved);
         Assert.Equal(0, await _db.Applications.CountAsync());
+    }
+
+    [Fact]
+    public async Task A_job_is_added_by_link_once_and_its_company_is_never_read()
+    {
+        var input = new JobInput(" Acme Ltd ", "Software Engineer", "Pune", "https://careers.acme.example/jobs/1", "C# and SQL");
+        var id = await _jobs.AddJobAsync(input);
+        var job = Assert.Single(await _jobs.ListAsync(JobStatus.Saved));
+        Assert.Equal((id, "Acme Ltd"), (job.Id, job.Company));
+        Assert.NotNull(job.Score);
+        await Assert.ThrowsAsync<UserInputException>(() => _jobs.AddJobAsync(input));
+        foreach (var bad in new[] { "http://acme.example/1", "javascript:alert(1)", "" })
+            await Assert.ThrowsAsync<UserInputException>(() => _jobs.AddJobAsync(input with { Url = bad }));
+        await _jobs.CollectAsync();
+        Assert.Null((await _db.Jobs.AsNoTracking().SingleAsync(j => j.Id == id)).ClosedAt);
+        Assert.Equal(1, await _db.Sources.CountAsync(s => s.Feed == FeedType.Manual));
     }
 
     [Fact]

@@ -17,8 +17,8 @@ public record FeedQuery(IReadOnlyList<string> Titles, string Place, Func<string,
 public record FeedResult(List<FeedJob> Jobs, IReadOnlySet<string>? Closed);
 
 /// <summary>
-/// Reads the public job data of each company. Greenhouse, Lever and Ashby give one complete list. Workday and
-/// SmartRecruiters are searched by title and place, and only new jobs that fit are read in full.
+/// Reads the public job data of each company. Greenhouse, Lever and Ashby give one complete list. Workday, SmartRecruiters,
+/// Oracle and Amazon are searched by title and place. Other company sites are read through their sitemap.
 /// </summary>
 public partial class JobFeeds(HttpClient http)
 {
@@ -36,10 +36,13 @@ public partial class JobFeeds(HttpClient http)
         if (!IsToken(feed, token)) throw new ArgumentException("Invalid company token.", nameof(token));
         if (feed == FeedType.Workday) return await WorkdayAsync(WorkdayBoard.Parse(token)!, query, ct);
         if (feed == FeedType.SmartRecruiters) return await SmartRecruitersAsync(token, query, ct);
+        if (feed == FeedType.Oracle) return await OracleAsync(token, query, ct);
+        if (feed == FeedType.Amazon) return await AmazonAsync(query, ct);
+        if (feed == FeedType.Website) return await WebsiteAsync(token, query, ct);
         using var json = await GetAsync(ListAddress(feed, token), ct);
         var jobs = feed switch
         {
-            FeedType.Greenhouse => json.RootElement.GetProperty("jobs").EnumerateArray().Select(Greenhouse),
+            FeedType.Greenhouse or FeedType.GreenhouseEu => json.RootElement.GetProperty("jobs").EnumerateArray().Select(Greenhouse),
             FeedType.Ashby => json.RootElement.GetProperty("jobs").EnumerateArray().Select(Ashby),
             _ => json.RootElement.EnumerateArray().Select(Lever),
         };
@@ -54,6 +57,18 @@ public partial class JobFeeds(HttpClient http)
             using var _ = await WorkdaySearchAsync(WorkdayBoard.Parse(token)!, "", 0, ct);
             return;
         }
+        if (feed == FeedType.Amazon) return;
+        if (feed == FeedType.Website)
+        {
+            await CheckWebsiteAsync(token, ct);
+            return;
+        }
+        if (feed == FeedType.Oracle)
+        {
+            using var found = await OracleSearchAsync(token, "", null, ct);
+            if (!OracleItems(found).Any()) throw new HttpRequestException("No jobs.", null, HttpStatusCode.NotFound);
+            return;
+        }
         using var json = await GetAsync(ListAddress(feed, token), ct);
         // SmartRecruiters answers with an empty list for a company that does not exist.
         if (feed == FeedType.SmartRecruiters && json.RootElement.GetProperty("totalFound").GetInt32() == 0)
@@ -62,8 +77,10 @@ public partial class JobFeeds(HttpClient http)
 
     private static string ListAddress(FeedType feed, string token) => feed switch
     {
-        FeedType.Greenhouse => $"https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true",
+        // European companies have their own form address, but the same address for the job list.
+        FeedType.Greenhouse or FeedType.GreenhouseEu => $"https://boards-api.greenhouse.io/v1/boards/{token}/jobs?content=true",
         FeedType.Lever => $"https://api.lever.co/v0/postings/{token}?mode=json",
+        FeedType.LeverEu => $"https://api.eu.lever.co/v0/postings/{token}?mode=json",
         FeedType.Ashby => $"https://api.ashbyhq.com/posting-api/job-board/{token}",
         _ => $"https://api.smartrecruiters.com/v1/companies/{token}/postings?limit=1",
     };
@@ -149,10 +166,10 @@ public partial class JobFeeds(HttpClient http)
         return new(Usable(jobs), closed);
     }
 
-    private async Task<List<FeedJob>> ReadNewAsync<T>(IEnumerable<T> entries, Func<T, Task<FeedJob?>> read, CancellationToken ct)
+    private async Task<List<FeedJob>> ReadNewAsync<T>(IEnumerable<T> entries, Func<T, Task<FeedJob?>> read, CancellationToken ct, int limit = MaxDetails)
     {
         var jobs = new List<FeedJob>();
-        foreach (var entry in entries.Take(MaxDetails).ToList())
+        foreach (var entry in entries.Take(limit).ToList())
         {
             await Task.Delay(Pause, ct);
             try { if (await read(entry) is { } job) jobs.Add(job); }
@@ -194,7 +211,14 @@ public partial class JobFeeds(HttpClient http)
             .DistinctBy(j => j.ExternalId).ToList();
 
     private static bool IsToken(FeedType feed, string token) =>
-        feed == FeedType.Workday ? WorkdayBoard.Parse(token) is not null : Token().IsMatch(token);
+        feed switch
+        {
+            FeedType.Workday => WorkdayBoard.Parse(token) is not null,
+            FeedType.Oracle => OracleToken().IsMatch(token),
+            FeedType.Website => token.Length <= 140 && WebsiteToken().IsMatch(token),
+            FeedType.Manual => false,
+            _ => Token().IsMatch(token),
+        };
 
     /// <summary>Finds the feed for a company's job page address.</summary>
     public static bool TryParseBoard(string? url, out FeedType feed, out string token)
@@ -210,13 +234,35 @@ public partial class JobFeeds(HttpClient http)
             (feed, token) = (FeedType.Workday, $"{uri.Host[..^workday.Length]}/{site}");
             return IsToken(feed, token);
         }
+        if (SharedWorkday().Match(uri.Host) is { Success: true } shared)
+        {
+            var names = parts.SkipWhile(p => p != "recruiting").Skip(1).Take(2).ToArray();
+            (feed, token) = (FeedType.Workday, $"{shared.Groups[1].Value}:{names.FirstOrDefault()}/{names.LastOrDefault()}");
+            return IsToken(feed, token);
+        }
+        if (uri.Host.EndsWith(".oraclecloud.com", StringComparison.Ordinal))
+        {
+            (feed, token) = (FeedType.Oracle, $"{uri.Host}/{parts.SkipWhile(p => p != "sites").Skip(1).FirstOrDefault()}");
+            return IsToken(feed, token);
+        }
+        if (uri.Host is "amazon.jobs" or "www.amazon.jobs")
+        {
+            (feed, token) = (FeedType.Amazon, "amazon");
+            return true;
+        }
         if (uri.Host is "boards.greenhouse.io" or "job-boards.greenhouse.io") feed = FeedType.Greenhouse;
+        else if (uri.Host is "boards.eu.greenhouse.io" or "job-boards.eu.greenhouse.io") feed = FeedType.GreenhouseEu;
         else if (uri.Host == "jobs.lever.co") feed = FeedType.Lever;
+        else if (uri.Host == "jobs.eu.lever.co") feed = FeedType.LeverEu;
         else if (uri.Host == "jobs.ashbyhq.com") feed = FeedType.Ashby;
         else if (uri.Host is "jobs.smartrecruiters.com" or "careers.smartrecruiters.com") feed = FeedType.SmartRecruiters;
-        else return false;
+        else
+        {
+            (feed, token) = (FeedType.Website, string.Join('/', parts.Take(3).Prepend(uri.Host)));
+            return uri.IsDefaultPort && IsToken(feed, token);
+        }
         // Ashby and SmartRecruiters use the company name exactly as written.
-        token = feed is FeedType.Greenhouse or FeedType.Lever ? first.ToLowerInvariant() : first;
+        token = feed is FeedType.Greenhouse or FeedType.Lever or FeedType.GreenhouseEu or FeedType.LeverEu ? first.ToLowerInvariant() : first;
         return Token().IsMatch(token);
     }
 
@@ -273,6 +319,12 @@ public partial class JobFeeds(HttpClient http)
 
     [GeneratedRegex(@"^[A-Za-z0-9_-]{1,80}$")]
     private static partial Regex Token();
+    [GeneratedRegex(@"^(wd\d{1,4})\.myworkdaysite\.com\z")]
+    private static partial Regex SharedWorkday();
+    [GeneratedRegex(@"^[a-z0-9-]{1,40}(\.[a-z0-9-]{1,20}){1,4}\.oraclecloud\.com/[A-Za-z0-9_-]{1,40}\z")]
+    private static partial Regex OracleToken();
+    [GeneratedRegex(@"^([a-z0-9-]+\.)+[a-z]{2,}(/[A-Za-z0-9._~-]+)*\z")]
+    private static partial Regex WebsiteToken();
     [GeneratedRegex(@"^[0-9]{1,30}\z")]
     private static partial Regex JobId();
     [GeneratedRegex("^[a-z]{2}-[A-Z]{2}$")]

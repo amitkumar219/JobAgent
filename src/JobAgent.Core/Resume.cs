@@ -33,7 +33,9 @@ public class DraftText
     public string? Note { get; set; }
     /// <summary>Words that are not in the user's own text. They may be fine, so the user decides.</summary>
     public List<string> NewWords { get; set; } = [];
-    public string Final => UseOriginal ? Original : Text;
+    /// <summary>Wording the user typed. An empty text leaves the line out.</summary>
+    public string? Edited { get; set; }
+    public string Final => Edited ?? (UseOriginal ? Original : Text);
 }
 public record DraftEntry(string Title, string Details, List<DraftText> Bullets);
 public record DraftSection(string Heading, List<DraftEntry> Entries);
@@ -165,7 +167,7 @@ public static partial class ResumeChecker
     };
 
     /// <summary>Tools that are often written in small letters. Ordinary words such as "go" and "spring" are left out.</summary>
-    private static readonly Regex Tools = JobMatcher.AnyOf(
+    internal static readonly Regex Tools = JobMatcher.AnyOf(
     [
         "kafka", "kubernetes", "docker", "terraform", "ansible", "jenkins", "microservice", "microservices", "graphql", "rest api", "rest apis",
         "grpc", "rabbitmq", "redis", "mongodb", "postgresql", "postgres", "mysql", "oracle", "cassandra", "dynamodb", "elasticsearch",
@@ -329,7 +331,7 @@ public static partial class ResumeChecker
     }
 
     /// <summary>Finds a whole word. "API" and "APIs" count as the same.</summary>
-    private static bool Has(string text, string term)
+    internal static bool Has(string text, string term)
     {
         if (term.Length == 0) return false;
         string[] forms = term.Length < 3 || !char.IsLetter(term[^1]) ? [term]

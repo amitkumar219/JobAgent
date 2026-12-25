@@ -1,17 +1,24 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { api, messageOf, type Answer, type Profile } from './api'
+import { api, messageOf, type Answer, type Education, type Profile, type Work } from './api'
 
-const fields: [Exclude<keyof Profile, 'resumeName'>, string, string][] = [
+const fields: [Exclude<keyof Profile, 'resumeName' | 'work' | 'education'>, string, string][] = [
   ['firstName', 'First name', 'text'],
   ['lastName', 'Last name', 'text'],
   ['email', 'Email', 'email'],
   ['phone', 'Phone', 'tel'],
+  ['address', 'Street address', 'text'],
   ['city', 'City', 'text'],
+  ['state', 'State', 'text'],
+  ['postalCode', 'PIN or postal code', 'text'],
   ['country', 'Country', 'text'],
   ['currentTitle', 'Current job title', 'text'],
   ['currentCompany', 'Current company', 'text'],
   ['yearsExperience', 'Years of experience', 'text'],
+  ['linkedIn', 'LinkedIn address', 'text'],
+  ['website', 'Website or GitHub address', 'text'],
 ]
+const newWork: Work = { title: '', company: '', location: '', start: '', end: '', current: false, description: '' }
+const newEducation: Education = { school: '', degree: '', field: '', startYear: '', endYear: '', grade: '' }
 
 export function ProfilePage() {
   const [profile, setProfile] = useState<Profile>()
@@ -41,6 +48,11 @@ export function ProfilePage() {
     event.preventDefault()
     void run(async () => setProfile(await api<Profile>('/profile', 'PUT', profile)), 'Profile saved.')
   }
+
+  const setWork = (at: number, change: Partial<Work>) =>
+    setProfile((p) => p && { ...p, work: p.work.map((w, i) => (i === at ? { ...w, ...change } : w)) })
+  const setEducation = (at: number, change: Partial<Education>) =>
+    setProfile((p) => p && { ...p, education: p.education.map((x, i) => (i === at ? { ...x, ...change } : x)) })
 
   function upload(file: File | undefined) {
     if (file)
@@ -86,6 +98,46 @@ export function ProfilePage() {
             </div>
             <button className="primary">Save details</button>
           </form>
+          <form className="card" onSubmit={save}>
+            <h2>Work history</h2>
+            <p className="hint">Newest first. Used on sites that ask for each job separately, such as Workday.</p>
+            {profile.work.map((w, i) => (
+              <div key={i} className="entry">
+                <div className="grid">
+                  <label>Job title<input required maxLength={200} value={w.title} onChange={(e) => setWork(i, { title: e.target.value })} /></label>
+                  <label>Company<input required maxLength={200} value={w.company} onChange={(e) => setWork(i, { company: e.target.value })} /></label>
+                  <label>Place<input maxLength={200} value={w.location} onChange={(e) => setWork(i, { location: e.target.value })} /></label>
+                  <label>From<input required type="month" value={w.start} onChange={(e) => setWork(i, { start: e.target.value })} /></label>
+                  {!w.current && <label>To<input required type="month" value={w.end} onChange={(e) => setWork(i, { end: e.target.value })} /></label>}
+                </div>
+                <label className="check">
+                  <input type="checkbox" checked={w.current} onChange={(e) => setWork(i, { current: e.target.checked, end: '' })} />
+                  I work here now
+                </label>
+                <label>What you did<textarea rows={3} maxLength={4000} value={w.description} onChange={(e) => setWork(i, { description: e.target.value })} /></label>
+                <button type="button" className="danger" onClick={() => setProfile({ ...profile, work: profile.work.filter((_, x) => x !== i) })}>Remove this job</button>
+              </div>
+            ))}
+            <h2 className="entry">Education</h2>
+            {profile.education.map((x, i) => (
+              <div key={i} className="entry">
+                <div className="grid">
+                  <label>School or university<input required maxLength={200} value={x.school} onChange={(e) => setEducation(i, { school: e.target.value })} /></label>
+                  <label>Degree<input maxLength={200} value={x.degree} onChange={(e) => setEducation(i, { degree: e.target.value })} /></label>
+                  <label>Field of study<input maxLength={200} value={x.field} onChange={(e) => setEducation(i, { field: e.target.value })} /></label>
+                  <label>Start year<input inputMode="numeric" pattern="(19|20)[0-9]{2}" title="Four digits, such as 2019" value={x.startYear} onChange={(e) => setEducation(i, { startYear: e.target.value })} /></label>
+                  <label>End year<input inputMode="numeric" pattern="(19|20)[0-9]{2}" title="Four digits, such as 2019" value={x.endYear} onChange={(e) => setEducation(i, { endYear: e.target.value })} /></label>
+                  <label>Grade<input maxLength={200} value={x.grade} onChange={(e) => setEducation(i, { grade: e.target.value })} /></label>
+                </div>
+                <button type="button" className="danger" onClick={() => setProfile({ ...profile, education: profile.education.filter((_, y) => y !== i) })}>Remove this degree</button>
+              </div>
+            ))}
+            <div className="actions entry">
+              <button type="button" disabled={profile.work.length >= 10} onClick={() => setProfile({ ...profile, work: [...profile.work, newWork] })}>Add a job</button>
+              <button type="button" disabled={profile.education.length >= 10} onClick={() => setProfile({ ...profile, education: [...profile.education, newEducation] })}>Add a degree</button>
+              <button className="primary">Save history</button>
+            </div>
+          </form>
           <section className="card">
             <h2>Resume</h2>
             <p className="hint">{profile.resumeName ? `Saved: ${profile.resumeName}` : 'No resume saved yet.'}</p>
@@ -99,8 +151,10 @@ export function ProfilePage() {
       <section className="card">
         <h2>Saved answers</h2>
         <p className="hint">
-          Copy the question as the site writes it, for example "What is your notice period?". Salary, gender and legal
-          questions are filled only from an answer saved here.
+          You can answer new questions right on the Agent page, and they are saved here. To add one by hand, copy the question
+          as the site writes it, for example "What is your notice period?". Salary, gender and legal questions are filled only
+          from an answer saved here. For a box to tick, save its text with the answer Yes. For several choices, separate them
+          with commas.
         </p>
         <form onSubmit={addAnswer}>
           <div className="grid">
