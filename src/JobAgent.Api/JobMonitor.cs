@@ -5,8 +5,8 @@ namespace JobAgent.Api;
 
 public record MonitorState(bool Checking, string Message, DateTimeOffset? LastCheckedAt);
 
-/// <summary>While the app is open, checks companies every 6 hours and sends the daily email.</summary>
-public class JobMonitor(IServiceScopeFactory scopes, TimeProvider clock, ILogger<JobMonitor> log) : BackgroundService
+/// <summary>While the app is running, checks companies every 6 hours, shows Windows notifications and sends the daily email.</summary>
+public class JobMonitor(IServiceScopeFactory scopes, TimeProvider clock, IDesktopAlerts desktop, ILogger<JobMonitor> log) : BackgroundService
 {
     private static readonly TimeSpan CheckEvery = TimeSpan.FromHours(6);
     private readonly SemaphoreSlim _wake = new(0, 1);
@@ -60,6 +60,8 @@ public class JobMonitor(IServiceScopeFactory scopes, TimeProvider clock, ILogger
             var added = await scope.ServiceProvider.GetRequiredService<JobSearchService>().CollectAsync(ct);
             _message = $"{added} new match{(added == 1 ? "" : "es")} found.";
             _checking = false;
+            // Someone who just clicked "Check now" is already looking at the list.
+            if (added > 0 && alerts.Desktop && !requested) desktop.Show(added == 1 ? "1 new job match" : $"{added} new job matches", "Click to see them in Job Agent.");
         }
 
         if (!emailDue) return;

@@ -7,6 +7,7 @@ export function AccountsPage() {
   const [accounts, setAccounts] = useState<Account[]>()
   const [form, setForm] = useState(empty)
   const [hasAccount, setHasAccount] = useState(false)
+  const [changing, setChanging] = useState<{ id: number; password: string }>()
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -42,6 +43,14 @@ export function AccountsPage() {
       void run(() => api(`/accounts/${account.id}`, 'DELETE'))
   }
 
+  function replace(event: FormEvent) {
+    event.preventDefault()
+    void run(async () => {
+      await api(`/accounts/${changing!.id}/password`, 'PUT', { password: changing!.password })
+      setChanging(undefined)
+    })
+  }
+
   function removeAll() {
     if (confirm('Delete every saved login and password? This cannot be undone.'))
       void run(() => api('/accounts', 'DELETE'))
@@ -52,7 +61,7 @@ export function AccountsPage() {
       <h1>Company logins</h1>
       <p className="hint">
         Passwords are kept in Windows Credential Manager on this computer. They are not stored in the database or shown
-        here.
+        here. To sign in to a company site yourself, use "Forgot your password?" there, then save the new password here with Change password.
       </p>
       {error && <p role="alert">{error}</p>}
 
@@ -90,7 +99,7 @@ export function AccountsPage() {
             }} />
           I already have an account on this site
         </label>
-        {!hasAccount && <p className="hint">A new random password will be created for this company.</p>}
+        {!hasAccount && <p className="hint">A new random password is saved now. The agent creates the account when you first apply there.</p>}
         <label className="check">
           <input required type="checkbox" checked={form.approved}
             onChange={(e) => setForm({ ...form, approved: e.target.checked })} />
@@ -113,12 +122,26 @@ export function AccountsPage() {
                   <strong>{a.companyName}</strong>
                   <div className="hint">{a.site}</div>
                   <div className="hint">
-                    {a.loginEmail} · {a.lastUsedAt ? `Last used ${new Date(a.lastUsedAt).toLocaleString()}` : 'Not used yet'}
+                    {a.loginEmail} · {!a.registered && 'Account not created yet · '} {a.lastUsedAt ? `Last used ${new Date(a.lastUsedAt).toLocaleString()}` : 'Not used yet'}
                   </div>
+                  {changing?.id === a.id && (
+                    <form className="actions" onSubmit={replace}>
+                      <input required type="password" autoComplete="new-password" maxLength={256} aria-label="Your password for this site"
+                        placeholder="Your password for this site" value={changing.password}
+                        onChange={(e) => setChanging({ id: a.id, password: e.target.value })} />
+                      <button className="primary" disabled={busy}>Save</button>
+                      <button type="button" onClick={() => setChanging(undefined)}>Cancel</button>
+                    </form>
+                  )}
                 </div>
-                <button className="danger" disabled={busy} aria-label={`Delete ${a.companyName}`} onClick={() => remove(a)}>
-                  Delete
-                </button>
+                <div className="actions">
+                  <button disabled={busy} aria-label={`Change password for ${a.companyName}`} onClick={() => setChanging({ id: a.id, password: '' })}>
+                    Change password
+                  </button>
+                  <button className="danger" disabled={busy} aria-label={`Delete ${a.companyName}`} onClick={() => remove(a)}>
+                    Delete
+                  </button>
+                </div>
               </li>
             ))}
           </ul>

@@ -5,11 +5,16 @@ namespace JobAgent.Infrastructure;
 
 /// <param name="Problems">Reasons why the agent will not start.</param>
 /// <param name="Notes">Things the user should know, which do not stop the agent.</param>
-public record ApplyPlan(int JobId, string Title, string Company, string? ResumeName, bool Tailored, List<string> Problems, List<string> Notes);
+/// <param name="Account">Only for sites that need a login.</param>
+public record ApplyPlan(
+    int JobId, string Title, string Company, string? ResumeName, bool Tailored, List<string> Problems, List<string> Notes, ApplyAccount? Account);
+/// <param name="Saved">Whether the vault has a login. If not, the user must approve a new account first.</param>
+/// <param name="Registered">Whether the account already exists on the site.</param>
+public record ApplyAccount(string Site, string Email, bool Saved, bool Registered);
 public record ApplyStart(string Title, string Url, (string Name, byte[] File)? Tailored);
 
 /// <summary>Checks everything the database knows before the agent opens a real application form.</summary>
-public class ApplyService(JobAgentDb db, DecisionService decisions, ResumeService resumes)
+public class ApplyService(JobAgentDb db, DecisionService decisions, ResumeService resumes, VaultService vault)
 {
     public async Task<ApplyPlan?> PlanAsync(int jobId, CancellationToken ct = default)
     {
@@ -21,7 +26,10 @@ public class ApplyService(JobAgentDb db, DecisionService decisions, ResumeServic
 
         var problems = new List<string>();
         if (job.ClosedAt is not null) problems.Add("This job is closed.");
-        if (ApplyAddress.For(job.Source!, job.ExternalId) is null) problems.Add("The agent cannot open the form of this job.");
+        if (job.SubmitPressedAt is { } pressed)
+            problems.Add($"The agent pressed Submit for this job on {pressed.ToLocalTime():d MMM, HH:mm}, but saw no confirmation. If it was sent, click \"I applied\" on the Jobs page. If not, save the job there and apply again.");
+        var address = ApplyAddress.For(job.Source!, job.ExternalId, job.Url);
+        if (address is null) problems.Add("The agent cannot open the form of this job.");
         if (profile.FirstName.Length == 0 || profile.Email.Length == 0 || profile.Phone.Length == 0)
             problems.Add("Save your name, email and phone on the Profile page first.");
         if (!approved && profile.ResumeFile is null) problems.Add("Save your resume on the Profile page first.");
@@ -38,18 +46,31 @@ public class ApplyService(JobAgentDb db, DecisionService decisions, ResumeServic
         var min = await db.Settings.Select(s => s.MinMatchScore).SingleAsync(ct);
         if (job.Score is null || job.Score < min) notes.Add($"The match score {job.Score ?? 0}% is below your minimum of {min}%.");
 
-        return new(job.Id, job.Title, job.Source!.Name, approved ? $"Tailored resume for {job.Title}" : profile.ResumeName, approved, problems, notes);
+        ApplyAccount? account = null;
+        if (job.Source!.Feed == FeedType.Workday && address is not null)
+        {
+            var saved = await vault.FindAsync(address, ct);
+            SiteAddress.TryGetSite(address, out var site);
+            account = new(site, saved?.LoginEmail ?? profile.Email, saved is not null, saved?.Registered == true);
+        }
+        return new(job.Id, job.Title, job.Source.Name, approved ? $"Tailored resume for {job.Title}" : profile.ResumeName, approved, problems, notes, account);
     }
 
     /// <summary>Checks everything again, because the page may have been open for a long time.</summary>
-    public async Task<ApplyStart?> StartAsync(int jobId, CancellationToken ct = default)
+    /// <param name="approveAccount">The user allows a new account on this site, including its terms and privacy notice.</param>
+    public async Task<ApplyStart?> StartAsync(int jobId, bool approveAccount = false, CancellationToken ct = default)
     {
         var plan = await PlanAsync(jobId, ct);
         if (plan is null) return null;
         if (plan.Problems.Count > 0) throw new UserInputException(string.Join(" ", plan.Problems));
         var job = await db.Jobs.AsNoTracking().Include(j => j.Source).SingleAsync(j => j.Id == jobId, ct);
+        if (plan.Account is { Saved: false } account)
+        {
+            if (!approveAccount) throw new UserInputException("Approve the new account on this company site first, or save your existing login on the Vault page.");
+            await vault.AddAsync(plan.Company, account.Site, account.Email, null, approved: true, ct);
+        }
         (string, byte[])? file = null;
         if (plan.Tailored) file = await resumes.FileAsync(await db.Resumes.Where(r => r.JobId == jobId).Select(r => r.Id).SingleAsync(ct), ct);
-        return new($"{plan.Title}, {plan.Company}", ApplyAddress.For(job.Source!, job.ExternalId)!, file);
+        return new($"{plan.Title}, {plan.Company}", ApplyAddress.For(job.Source!, job.ExternalId, job.Url)!, file);
     }
 }

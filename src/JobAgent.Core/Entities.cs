@@ -11,6 +11,8 @@ public class CompanyAccount
     /// <summary>When the user approved this company, including its terms and privacy notice.</summary>
     public DateTimeOffset ApprovedAt { get; set; }
     public DateTimeOffset? LastUsedAt { get; set; }
+    /// <summary>False until the agent has created the account on the site.</summary>
+    public bool Registered { get; set; } = true;
 }
 
 public class JobApplication

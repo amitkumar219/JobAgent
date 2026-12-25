@@ -1,0 +1,20 @@
+<!doctype html>
+<!-- Made for tests. Follows the structure of a real Ashby application form. -->
+<html><body><h1>Software Engineer</h1><h2>Location</h2><p>Pune</p>
+<div class="ashby-application-form-container">
+  <div class="_fieldEntry_1 ashby-application-form-field-entry"><label class="_required_1 ashby-application-form-question-title" for="_systemfield_name">Name</label><input id="_systemfield_name" required></div>
+  <div class="_fieldEntry_1 ashby-application-form-field-entry"><label class="_required_1 ashby-application-form-question-title" for="_systemfield_resume">Resume</label><input id="_systemfield_resume" type="file"></div>
+  <div class="_fieldEntry_1 ashby-application-form-field-entry"><label class="_required_1 ashby-application-form-question-title" for="_systemfield_location">Location</label><div><input role="combobox" placeholder="Start typing..."></div></div>
+  <fieldset class="_container_1 _fieldEntry_1"><label class="_heading_1 _required_1 ashby-application-form-question-title" for="r1">Are you willing to relocate?</label>
+    <input type="radio" name="r1" id="r1-0"><label for="r1-0">Yes</label><input type="radio" name="r1" id="r1-1"><label for="r1-1">No</label></fieldset>
+  <fieldset class="_container_1 _fieldEntry_1"><label class="_heading_1 ashby-application-form-question-title" for="r2">What is your gender identity?</label>
+    <input type="radio" name="r2" id="r2-0"><label for="r2-0">Woman</label><input type="radio" name="r2" id="r2-1"><label for="r2-1">Man</label></fieldset>
+  <fieldset class="_container_1 _fieldEntry_1"><label class="_heading_1 _required_1 ashby-application-form-question-title" for="c1">Which languages do you speak?</label>
+    <input type="checkbox" id="c1-0"><label for="c1-0">Hindi</label><input type="checkbox" id="c1-1"><label for="c1-1">English</label></fieldset>
+  <button type="button">Submit Application</button>
+</div>
+<script>
+const box = document.querySelector('[role=combobox]')
+box.oninput = () => { document.querySelectorAll('[role=option]').forEach((o) => o.remove()); if (box.value !== 'Pune') return
+  const o = document.createElement('div'); o.setAttribute('role', 'option'); o.textContent = 'Pune, Maharashtra, India'; o.onclick = () => { box.value = o.textContent; o.remove() }; document.body.append(o) }
+</script></body></html>

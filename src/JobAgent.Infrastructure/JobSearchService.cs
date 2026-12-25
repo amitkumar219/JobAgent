@@ -10,8 +10,15 @@ public record JobItem(
     int Id, string Title, string Company, string Location, string Url, int? Score, string Reasons, JobStatus Status,
     DateTimeOffset? PostedAt, DateTimeOffset FirstSeenAt, bool Closed);
 
+/// <param name="Needed">How many liked and how many hidden jobs are needed before learning starts.</param>
+public record LearningView(int Liked, int Hidden, int Needed, bool Active, double? Quality, bool ComparesResume);
+
 public class JobSearchService(JobAgentDb db, JobFeeds feeds, TimeProvider clock)
 {
+    private const int AtOnce = 4;
+    /// <summary>Points the resume and the user's choices can each add or take away.</summary>
+    private const int MaxChange = 10;
+
     /// <summary>
     /// Checks every followed company and returns how many new jobs match the search.
     /// One failing company does not stop the others.
@@ -19,12 +26,31 @@ public class JobSearchService(JobAgentDb db, JobFeeds feeds, TimeProvider clock)
     public async Task<int> CollectAsync(CancellationToken ct = default)
     {
         var started = clock.GetUtcNow();
+        var preferences = await db.Search.AsNoTracking().SingleAsync(ct);
+        var matcher = new JobMatcher(preferences);
+        using var slots = new SemaphoreSlim(AtOnce);
+        var reads = new List<(JobSource Source, Task<FeedResult> Read)>();
         foreach (var source in await db.Sources.Where(s => s.Enabled).OrderBy(s => s.Id).ToListAsync(ct))
+        {
+            var known = await db.Jobs.Where(j => j.SourceId == source.Id && j.ClosedAt == null).ToDictionaryAsync(j => j.ExternalId, j => j.Url, ct);
+            var query = new FeedQuery(JobMatcher.Split(preferences.Titles), matcher.SearchPlace, matcher.MayMatch, known);
+            reads.Add((source, ReadAsync(source.Feed, source.Token, query)));
+        }
+        async Task<FeedResult> ReadAsync(FeedType feed, string token, FeedQuery query)
+        {
+            await slots.WaitAsync(ct);
+            try { return await feeds.ReadAsync(feed, token, query, ct); }
+            finally { slots.Release(); }
+        }
+        // Reading runs side by side. Saving does not, because a database context works on one thing at a time.
+        await Task.WhenAll(reads.Select(r => r.Read)).ContinueWith(_ => { }, CancellationToken.None);
+        ct.ThrowIfCancellationRequested();
+
+        foreach (var (source, read) in reads)
         {
             try
             {
-                var found = await feeds.ReadAsync(source.Feed, source.Token, ct);
-                await UpdateAsync(source, found, ct);
+                await UpdateAsync(source, await read, ct);
             }
             catch (Exception ex) when (ex is not (OperationCanceledException or DbUpdateException) || ex is TaskCanceledException && !ct.IsCancellationRequested)
             {
@@ -39,10 +65,11 @@ public class JobSearchService(JobAgentDb db, JobFeeds feeds, TimeProvider clock)
         return await db.Jobs.CountAsync(j => j.FirstSeenAt >= started && j.Score >= search.MinScore, ct);
     }
 
-    private async Task UpdateAsync(JobSource source, List<FeedJob> found, CancellationToken ct)
+    private async Task UpdateAsync(JobSource source, FeedResult result, CancellationToken ct)
     {
+        var (found, closed) = result;
         var known = await db.Jobs.Where(j => j.SourceId == source.Id).ToDictionaryAsync(j => j.ExternalId, ct);
-        if (found.Count == 0 && known.Values.Any(j => j.ClosedAt is null))
+        if (closed is null && found.Count == 0 && known.Values.Any(j => j.ClosedAt is null))
         {
             // An empty list is more often a fault than every job closing at once.
             source.LastError = "The company returned no jobs. Existing jobs were kept.";
@@ -64,7 +91,7 @@ public class JobSearchService(JobAgentDb db, JobFeeds feeds, TimeProvider clock)
             (job.Title, job.Location, job.Url, job.Description, job.PostedAt, job.ClosedAt) =
                 (item.Title, item.Location, item.Url, item.Description, item.PostedAt, null);
         }
-        foreach (var gone in known.Values) gone.ClosedAt ??= now;
+        foreach (var gone in known.Values.Where(j => closed is null || closed.Contains(j.ExternalId))) gone.ClosedAt ??= now;
         source.LastError = null;
     }
 
@@ -87,14 +114,65 @@ public class JobSearchService(JobAgentDb db, JobFeeds feeds, TimeProvider clock)
 
     private async Task ScoreAsync(CancellationToken ct)
     {
-        var matcher = new JobMatcher(await db.Search.SingleAsync(ct));
-        foreach (var job in await db.Jobs.Where(j => j.ClosedAt == null).ToListAsync(ct))
+        var search = await db.Search.SingleAsync(ct);
+        var matcher = new JobMatcher(search);
+        var jobs = await db.Jobs.Where(j => j.ClosedAt == null).ToListAsync(ct);
+        var fit = await ReadResumeAsync(ct) is { } resume ? ResumeFit.Rank(resume, jobs.Select(j => j.Description).ToList()) : new double?[jobs.Count];
+        var (likes, quality) = await LearnAsync(ct);
+        search.LearnedQuality = quality;
+
+        for (var i = 0; i < jobs.Count; i++)
         {
-            var match = matcher.Match(job.Title, job.Location, job.Description);
-            job.Score = match?.Score;
-            job.Reasons = match is null ? "" : match.Reasons[..Math.Min(match.Reasons.Length, 1000)];
+            var job = jobs[i];
+            if (matcher.Match(job.Title, job.Location, job.Description) is not { } match)
+            {
+                (job.Score, job.Reasons) = (null, "");
+                continue;
+            }
+            // The user's own rules decide most of the score. The resume and learned choices only move it a little.
+            var (score, reasons) = ((double)match.Score, match.Reasons);
+            if (fit[i] is { } closer)
+            {
+                score += (closer - 0.5) * 2 * MaxChange;
+                reasons += $" Closer to your resume than {Math.Round(closer * 100)}% of all jobs found.";
+            }
+            if (likes is not null)
+            {
+                var chance = likes(JobTaste.TextOf(job.Title, job.Description));
+                score += (chance - 0.5) * 2 * MaxChange;
+                if (chance >= 0.65) reasons += " Similar to jobs you saved or applied for.";
+                else if (chance <= 0.35) reasons += " Similar to jobs you hid.";
+            }
+            job.Score = (int)Math.Round(Math.Clamp(score, 0, Math.Max(match.Limit, match.Score)));
+            job.Reasons = reasons[..Math.Min(reasons.Length, 1000)];
         }
         await db.SaveChangesAsync(ct);
+    }
+
+    private async Task<string?> ReadResumeAsync(CancellationToken ct)
+    {
+        var file = await db.Profiles.Select(p => new { p.ResumeName, p.ResumeFile }).SingleAsync(ct);
+        if (file.ResumeName is null || file.ResumeFile is null) return null;
+        try { return ResumeFiles.ReadText(file.ResumeName, file.ResumeFile); }
+        catch (UserInputException) { return null; }
+    }
+
+    private async Task<(Func<string, float>? Predict, double? Quality)> LearnAsync(CancellationToken ct)
+    {
+        const int latest = 300;
+        async Task<List<string>> Texts(bool hidden) =>
+            (await db.Jobs.Where(j => hidden ? j.Status == JobStatus.Hidden : j.Status == JobStatus.Saved || j.Status == JobStatus.Applied)
+                .OrderByDescending(j => j.Id).Take(latest).Select(j => new { j.Title, j.Description }).ToListAsync(ct))
+            .Select(j => JobTaste.TextOf(j.Title, j.Description)).ToList();
+        return JobTaste.Learn(await Texts(false), await Texts(true));
+    }
+
+    public async Task<LearningView> LearningAsync(CancellationToken ct = default)
+    {
+        var liked = await db.Jobs.CountAsync(j => j.Status == JobStatus.Saved || j.Status == JobStatus.Applied, ct);
+        var hidden = await db.Jobs.CountAsync(j => j.Status == JobStatus.Hidden, ct);
+        var quality = await db.Search.Select(s => s.LearnedQuality).SingleAsync(ct);
+        return new(liked, hidden, JobTaste.MinEach, quality >= JobTaste.MinQuality, quality, await ReadResumeAsync(ct) is not null);
     }
 
     public async Task<List<JobItem>> ListAsync(JobStatus status, CancellationToken ct = default)
@@ -125,6 +203,7 @@ public class JobSearchService(JobAgentDb db, JobFeeds feeds, TimeProvider clock)
                 db.Applications.Remove(record);
         }
         job.Status = status;
+        job.SubmitPressedAt = null;
         await db.SaveChangesAsync(ct);
         return true;
     }
@@ -133,10 +212,10 @@ public class JobSearchService(JobAgentDb db, JobFeeds feeds, TimeProvider clock)
     {
         if (string.IsNullOrWhiteSpace(name) || name.Trim().Length > 200) throw new UserInputException("Enter a company name of up to 200 characters.");
         if (!JobFeeds.TryParseBoard(url, out var feed, out var token))
-            throw new UserInputException("Enter a job page address that starts with https://boards.greenhouse.io/, https://job-boards.greenhouse.io/ or https://jobs.lever.co/");
+            throw new UserInputException("Enter a job page address on Workday (company.wd5.myworkdayjobs.com), Greenhouse, Lever, Ashby or SmartRecruiters.");
         if (await db.Sources.AnyAsync(s => s.Feed == feed && s.Token == token, ct))
             throw new UserInputException("This company is already in your list.");
-        try { await feeds.ReadAsync(feed, token, ct); }
+        try { await feeds.CheckAsync(feed, token, ct); }
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is not OutOfMemoryException)
         {
             throw new UserInputException("No public job feed was found at that address.");

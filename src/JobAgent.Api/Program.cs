@@ -6,7 +6,13 @@ using JobAgent.Core;
 using JobAgent.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 
-var builder = WebApplication.CreateBuilder(args);
+var background = args.Contains(AutoStart.BackgroundSwitch);
+var builder = WebApplication.CreateBuilder(args.Where(a => a != AutoStart.BackgroundSwitch).ToArray());
+if (background)
+{
+    AutoStart.HideWindow();
+    builder.Logging.ClearProviders();
+}
 builder.Services.AddDbContext<JobAgentDb>(o => o.UseSqlServer(builder.Configuration.GetConnectionString("Default")));
 builder.Services.AddSingleton<ISecretStore>(new WindowsSecretStore(builder.Configuration["Vault:Prefix"] ?? "JobAgent:"));
 builder.Services.AddSingleton(TimeProvider.System);
@@ -24,6 +30,8 @@ builder.Services.AddScoped<AlertService>();
 builder.Services.AddHttpClient<ClaudeResumeWriter>(http => http.Timeout = TimeSpan.FromMinutes(5));
 builder.Services.AddScoped<ResumeService>();
 builder.Services.AddScoped<ApplyService>();
+builder.Services.AddSingleton<IDesktopAlerts, WindowsAlerts>();
+builder.Services.AddSingleton(s => new AutoStart(s.GetRequiredService<IHostEnvironment>()));
 builder.Services.AddSingleton<JobMonitor>();
 builder.Services.AddHostedService(s => s.GetRequiredService<JobMonitor>());
 builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
@@ -68,6 +76,9 @@ api.MapPost("/accounts", async (AccountInput input, VaultService vault, Cancella
 
 api.MapDelete("/accounts/{id:int}", async (int id, VaultService vault, CancellationToken ct) =>
     await vault.DeleteAsync(id, ct) ? Results.NoContent() : Results.NotFound());
+
+api.MapPut("/accounts/{id:int}/password", async (int id, PasswordInput input, VaultService vault, CancellationToken ct) =>
+    await vault.ChangePasswordAsync(id, input.Password, ct) ? Results.NoContent() : Results.NotFound());
 
 api.MapDelete("/accounts", async (VaultService vault, CancellationToken ct) =>
 {
@@ -130,21 +141,34 @@ api.MapPost("/agent/practice", async (PracticeInput input, JobAgentDb db, VaultS
     (string, byte[])? tailored = input.ResumeId is not { } resumeId ? null
         : await resumes.FileAsync(resumeId, ct) ?? throw new UserInputException("This tailored resume no longer exists. Choose another one.");
     SiteAddress.TryGetSite(practiceUrl, out var site);
-    if (!await db.Accounts.AnyAsync(a => a.Site == site, ct))
+    var saved = await db.Accounts.AsNoTracking().SingleOrDefaultAsync(a => a.Site == site, ct);
+    if (saved is not null && input.NewAccount)
+    {
+        await vault.DeleteAsync(saved.Id, ct);
+        saved = null;
+    }
+    if (saved is null)
         await vault.AddAsync("Practice Company", practiceUrl, "practice@example.com", null, approved: true, ct);
-    await agent.StartAsync(practiceUrl + (input.SecurityCheck ? "/?check=1" : "/"), tailored);
+    var options = string.Join('&', new[] { input.SecurityCheck ? "check=1" : "", input.NewAccount ? "new=1" : "" }.Where(o => o.Length > 0));
+    await agent.StartAsync($"{practiceUrl}/?{options}", tailored);
     return agent.State;
 });
 
 api.MapGet("/jobs/{id:int}/apply", async (int id, ApplyService applying, CancellationToken ct) =>
     await applying.PlanAsync(id, ct) is { } plan ? Results.Ok(plan) : Results.NotFound());
 
-// Opens the real form and fills it in. The user reviews it and presses Submit in Chrome.
-api.MapPost("/jobs/{id:int}/apply", async (int id, ApplyService applying, AgentRunner agent, CancellationToken ct) =>
+// Opens the real form and fills it in. The user presses Submit, unless every rule for automatic submit is met.
+api.MapPost("/jobs/{id:int}/apply", async (int id, ApplyInput input, ApplyService applying, AgentRunner agent, CancellationToken ct) =>
 {
-    if (await applying.StartAsync(id, ct) is not { } start) return Results.NotFound();
+    if (await applying.StartAsync(id, input.ApproveAccount, ct) is not { } start) return Results.NotFound();
     await agent.StartAsync(start.Url, start.Tailored, new AgentJob(id, start.Title));
     return Results.Ok(agent.State);
+});
+
+api.MapPost("/agent/continue", (AgentRunner agent) =>
+{
+    agent.Continue();
+    return agent.State;
 });
 
 api.MapPost("/agent/stop", async (AgentRunner agent) =>
@@ -198,6 +222,31 @@ api.MapGet("/alerts", async (AlertService alerts, CancellationToken ct) => await
 
 api.MapPut("/alerts", async (AlertInput input, AlertService alerts, CancellationToken ct) => await alerts.SaveAsync(input, ct));
 
+api.MapPost("/alerts/desktop-test", (IDesktopAlerts desktop) =>
+{
+    desktop.Show("Job Agent test", "Windows notifications are working.");
+    return Results.NoContent();
+});
+
+api.MapGet("/learning", async (JobSearchService jobs, CancellationToken ct) => await jobs.LearningAsync(ct));
+
+api.MapGet("/app", async (AutoStart start, JobAgentDb db, CancellationToken ct) =>
+    new { autoStart = start.Enabled, desktop = await db.Alerts.Select(a => a.Desktop).SingleAsync(ct) });
+
+api.MapPut("/app", async (AppInput input, AutoStart start, JobAgentDb db, CancellationToken ct) =>
+{
+    start.Enabled = input.AutoStart;
+    await db.Alerts.ExecuteUpdateAsync(a => a.SetProperty(x => x.Desktop, input.Desktop), ct);
+    return new { autoStart = start.Enabled, desktop = input.Desktop };
+});
+
+// The only way to close the app when Windows started it hidden.
+api.MapPost("/app/stop", (IHostApplicationLifetime lifetime) =>
+{
+    _ = Task.Delay(500).ContinueWith(_ => lifetime.StopApplication());
+    return Results.NoContent();
+});
+
 api.MapPost("/alerts/test", async (AlertService alerts, CancellationToken ct) =>
 {
     await alerts.SendTestAsync(ct);
@@ -236,7 +285,13 @@ api.MapDelete("/ai-key", (ClaudeResumeWriter writer) =>
     return new { saved = false };
 });
 
-app.Run();
+var address = AppAddress.Of(app.Configuration);
+try { app.Run(); }
+catch (IOException) when (!background)
+{
+    Console.WriteLine($"Job Agent could not start, because its address is in use. It is probably already running at {address}");
+}
+catch (IOException) { /* Already running. */ }
 
 record ApproveInput(string[]? KeepOriginal);
 record KeyInput(string? Key);
@@ -244,6 +299,9 @@ record StatusInput(JobStatus Status);
 record SourceInput(string? Name, string? Url);
 record SourceSwitch(bool Enabled);
 record AnswerInput(string? Question, string? Answer);
-record PracticeInput(bool SecurityCheck, int? ResumeId);
+record PracticeInput(bool SecurityCheck, bool NewAccount, int? ResumeId);
+record ApplyInput(bool ApproveAccount);
+record PasswordInput(string? Password);
+record AppInput(bool AutoStart, bool Desktop);
 record AccountInput(string? CompanyName, string? SiteUrl, string? LoginEmail, string? Password, bool Approved);
 record SettingsInput(bool AutoSubmit, int MinMatchScore, int DailyLimit);

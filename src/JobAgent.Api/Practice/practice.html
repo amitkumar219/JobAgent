@@ -27,7 +27,12 @@ const field = (id, label, type = 'text', more = 'required') =>
 const select = (id, label, options) =>
   `<label for="${id}">${label}<span>*</span></label><select id="${id}" name="${label}" data-automation-id="${id}" required><option value="">Select one</option>${options.map((o) => `<option>${o}</option>`).join('')}</select>`
 
+const query = new URLSearchParams(location.search)
 const pages = {
+  ...(query.has('new') && { 'Create Account': field('email', 'Email Address', 'email') + field('password', 'Password', 'password', 'required autocomplete="new-password"') +
+    field('verifyPassword', 'Verify New Password', 'password', 'required autocomplete="new-password"') +
+    `<label><input type="checkbox" name="Privacy" required> I agree to the practice privacy notice</label>` +
+    `<label><input type="checkbox" name="Offers"> I agree to receive marketing offers</label>` }),
   'Sign In': field('email', 'Email Address', 'email') + field('password', 'Password', 'password', 'required autocomplete="current-password"'),
   'Security Check': field('code', 'Enter any 6 digits', 'text', 'required autocomplete="one-time-code" pattern="[0-9]{6}"'),
   'My Information': field('legalNameSection_firstName', 'First Name') + field('legalNameSection_lastName', 'Last Name') +
@@ -44,14 +49,14 @@ const pages = {
   'Review': '',
 }
 const names = Object.keys(pages)
-const useCheck = new URLSearchParams(location.search).has('check')
+const useCheck = query.has('check')
 const form = document.getElementById('form'), error = document.getElementById('error')
 const answers = {}
 let current = 0
 
 function show() {
   const name = names[current]
-  const button = name === 'Sign In' ? 'Sign In' : name === 'Review' ? 'Submit' : 'Next'
+  const button = name === 'Sign In' || name === 'Create Account' ? name : name === 'Review' ? 'Submit' : 'Next'
   form.innerHTML = `<h2>${name}</h2>${pages[name]}<dl></dl><button data-automation-id="${button === 'Sign In' ? 'signInSubmitButton' : 'pageFooterNextButton'}">${button}</button>`
   error.textContent = ''
   if (name !== 'Review') return
@@ -66,7 +71,11 @@ form.addEventListener('submit', async (event) => {
   event.preventDefault()
   if (!form.checkValidity()) { error.textContent = 'Please complete every field marked *.'; return }
   const name = names[current], data = new FormData(form)
-  if (name === 'Sign In') {
+  if (name === 'Create Account') {
+    if (data.get('Password') !== data.get('Verify New Password')) { error.textContent = 'The passwords do not match.'; return }
+    await fetch('/register', { method: 'POST', body: JSON.stringify({ email: data.get('Email Address'), password: data.get('Password') }) })
+    current++
+  } else if (name === 'Sign In') {
     const reply = await fetch('/login', { method: 'POST', body: JSON.stringify({ email: data.get('Email Address'), password: data.get('Password') }) })
     if (!reply.ok) { error.textContent = 'Wrong email or password.'; return }
     current += useCheck ? 1 : 2

@@ -28,7 +28,7 @@ public class JobAgentDb(DbContextOptions<JobAgentDb> options) : DbContext(option
         model.Entity<JobSource>(e =>
         {
             e.Property(x => x.Name).HasMaxLength(200);
-            e.Property(x => x.Token).HasMaxLength(80);
+            e.Property(x => x.Token).HasMaxLength(140);
             e.Property(x => x.LastError).HasMaxLength(300);
             e.HasIndex(x => new { x.Feed, x.Token }).IsUnique();
             e.HasData(
@@ -39,7 +39,12 @@ public class JobAgentDb(DbContextOptions<JobAgentDb> options) : DbContext(option
                 new JobSource { Id = 5, Name = "MongoDB", Feed = FeedType.Greenhouse, Token = "mongodb" },
                 new JobSource { Id = 6, Name = "Databricks", Feed = FeedType.Greenhouse, Token = "databricks" },
                 new JobSource { Id = 7, Name = "Stripe", Feed = FeedType.Greenhouse, Token = "stripe" },
-                new JobSource { Id = 8, Name = "Rubrik", Feed = FeedType.Greenhouse, Token = "rubrik" });
+                new JobSource { Id = 8, Name = "Rubrik", Feed = FeedType.Greenhouse, Token = "rubrik" },
+                new JobSource { Id = 9, Name = "NVIDIA", Feed = FeedType.Workday, Token = "nvidia.wd5/NVIDIAExternalCareerSite" },
+                new JobSource { Id = 10, Name = "Salesforce", Feed = FeedType.Workday, Token = "salesforce.wd12/External_Career_Site" },
+                new JobSource { Id = 11, Name = "Adobe", Feed = FeedType.Workday, Token = "adobe.wd5/external_experienced" },
+                new JobSource { Id = 12, Name = "Mastercard", Feed = FeedType.Workday, Token = "mastercard.wd1/CorporateCareers" },
+                new JobSource { Id = 13, Name = "Bosch", Feed = FeedType.SmartRecruiters, Token = "BoschGroup" });
         });
         model.Entity<Job>(e =>
         {

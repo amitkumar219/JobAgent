@@ -3,7 +3,8 @@ using System.Text.RegularExpressions;
 
 namespace JobAgent.Core;
 
-public record MatchResult(int Score, string Reasons);
+/// <param name="Limit">The highest score this job can reach, whatever else speaks for it.</param>
+public record MatchResult(int Score, string Reasons, int Limit = 100);
 
 /// <summary>
 /// Scores a job against the user's search. Place and excluded words are strict; title counts for 40 points,
@@ -43,8 +44,20 @@ public partial class JobMatcher
         _years = search.YearsExperience;
     }
 
-    public MatchResult? Match(string title, string location, string description)
+    /// <summary>The place to search for on sites that cannot be read as a whole.</summary>
+    public string SearchPlace =>
+        _places.Any(p => p.Contains("india") || IndianPlaces.IsMatch(p)) ? "India" : _places.Find(p => !RemoteWord().IsMatch(p)) ?? "";
+
+    /// <summary>A quick check on a list entry, before its full text is read.</summary>
+    public bool MayMatch(string title, string location)
     {
+        if (_titles.Count == 0 || _exclude?.IsMatch(title) == true) return false;
+        var words = TitleWords(title).ToHashSet();
+        return _titles.Any(wanted => wanted.Count(words.Contains) * 2 >= wanted.Length)
+            && (location.Length == 0 || SeveralPlaces().IsMatch(location) || IsOpenRemote(location) || PlaceMatches(location));
+    }
+
+    public MatchResult? Match(string title, string location, string description)    {
         if (_titles.Count == 0 || _exclude?.IsMatch(title) == true) return null;
         var remote = IsOpenRemote(location);
         if (!remote && !PlaceMatches(location)) return null;
@@ -93,7 +106,7 @@ public partial class JobMatcher
                 reasons.Add($"Asks for {range} years{(fits ? "" : $", you have {years}")}");
             }
         }
-        return new(Math.Min(limit, (int)Math.Round(100 * earned / available)),string.Join(". ", reasons) + ".");
+        return new(Math.Min(limit, (int)Math.Round(100 * earned / available)), string.Join(". ", reasons) + ".", limit);
     }
 
     /// <summary>The first "N years" that is clearly about experience.</summary>
@@ -154,6 +167,8 @@ public partial class JobMatcher
     private static partial Regex RemoteWord();
     [GeneratedRegex(@"\b(?!(?:fully|only|first|anywhere|worldwide|global|globally|asia|pacific|apac|position|job|or|in)\b)\p{L}+", RegexOptions.IgnoreCase)]
     private static partial Regex OtherWord();
+    [GeneratedRegex(@"^\d+ locations$", RegexOptions.IgnoreCase)]
+    private static partial Regex SeveralPlaces();
     [GeneratedRegex(@"\.?[\p{L}\p{N}][\p{L}\p{N}+#]*")]
     private static partial Regex TitleWord();
     [GeneratedRegex(@"(?<!\d)(\d{1,2})\s*\+?\s*(?:(?:-|–|—|to)\s*(\d{1,2})\s*\+?\s*)?(?:years|year|yrs)\b", RegexOptions.IgnoreCase)]

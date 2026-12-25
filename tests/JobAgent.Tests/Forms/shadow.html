@@ -1,0 +1,9 @@
+<!doctype html>
+<!-- Made for tests: every control sits inside its own shadow root, as on SmartRecruiters. -->
+<html><body><h1>Software Engineer</h1><form></form><script>
+const make = (html) => { const e = document.createElement('div'); e.attachShadow({ mode: 'open' }).innerHTML = html; document.querySelector('form').append(e) }
+make('<label for="first">First name</label><input id="first" required>')
+make('<label for="mail">Email</label><input id="mail" type="email" required>')
+make('<label for="cv">Resume</label><input id="cv" type="file">')
+make('<button type="button">Submit</button>')
+</script></body></html>

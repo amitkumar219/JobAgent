@@ -147,11 +147,17 @@ function JobResumeView({ jobId, back }: { jobId: number; back: () => void }) {
         <>
           <section className="card">
             <h2>How you match</h2>
+            {t.ats && (
+              <p>
+                Estimated ATS score: <strong className="score">{t.ats.after}%</strong>
+                {t.ats.after !== t.ats.before && ` (${t.ats.before}% with your main resume)`}
+              </p>
+            )}
             <p>
               Your resume shows <strong>{shown} of {d.requirements.length}</strong> requirements.
               {d.keywordsTotal > 0 && ` Job keywords in the text: ${d.keywordsBefore} of ${d.keywordsTotal} before, ${d.keywordsAfter} now.`}
             </p>
-            <p className="hint">This is an estimate. Each company's system scores differently.</p>
+            <p className="hint">Half of the score is requirements your resume shows, half is job keywords in the text. Each company's system scores differently.</p>
             <ul>
               {d.requirements.map((r, i) => (
                 <li key={i}>

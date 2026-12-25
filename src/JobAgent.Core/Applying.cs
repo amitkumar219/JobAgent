@@ -3,21 +3,30 @@ using System.Text.RegularExpressions;
 namespace JobAgent.Core;
 
 /// <summary>
-/// The standard application form of a job. It is built from the company's feed, never from a link in the listing,
-/// so the agent opens only jobs.lever.co and job-boards.greenhouse.io.
+/// The standard application form of a job. It always stays on the job system the company was added with, so a link in a
+/// listing can never send the agent to another site.
 /// </summary>
 public static partial class ApplyAddress
 {
-    public static string? For(JobSource source, string externalId)
+    public static string? For(JobSource source, string externalId, string jobUrl)
     {
+        if (source.Feed == FeedType.Workday)
+            return WorkdayBoard.Parse(source.Token) is { } board ? Under($"{board.Page}/job/", jobUrl, "/apply/autofillWithResume") : null;
         if (!Part().IsMatch(source.Token) || !Part().IsMatch(externalId)) return null;
+        if (source.Feed == FeedType.SmartRecruiters)
+            return Under($"https://jobs.smartrecruiters.com/{source.Token}/", jobUrl, "?oga=true");
         return source.Feed switch
         {
             FeedType.Lever => $"https://jobs.lever.co/{source.Token}/{externalId}/apply",
             FeedType.Greenhouse => $"https://job-boards.greenhouse.io/embed/job_app?for={source.Token}&token={externalId}",
+            FeedType.Ashby => $"https://jobs.ashbyhq.com/{source.Token}/{externalId}/application",
             _ => null,
         };
     }
+
+    private static string? Under(string start, string jobUrl, string end) =>
+        Uri.TryCreate(jobUrl, UriKind.Absolute, out var uri) && uri.Query.Length == 0 && uri.Fragment.Length == 0 &&
+        uri.AbsoluteUri.Length > start.Length && uri.AbsoluteUri.StartsWith(start, StringComparison.Ordinal) ? uri.AbsoluteUri.TrimEnd('/') + end : null;
 
     [GeneratedRegex(@"^[A-Za-z0-9_-]{1,80}\z")]
     private static partial Regex Part();

@@ -8,7 +8,7 @@ using Microsoft.Playwright;
 namespace JobAgent.Agent;
 
 public record AgentState(AgentStatus Status, string Message, string? Job, IReadOnlyList<FieldResult> Fields);
-/// <summary>A real job. The agent never signs in there, and it watches the page until the user has sent the application.</summary>
+/// <summary>A real job. The agent signs in only on Workday, and it watches the page until the application was sent.</summary>
 public record AgentJob(int Id, string Title);
 
 /// <summary>Runs one application at a time in a visible Chrome window and keeps it open for review.</summary>
@@ -20,6 +20,7 @@ public sealed class AgentRunner(IServiceScopeFactory scopes, ILogger<AgentRunner
     private AgentStatus _status = AgentStatus.Idle;
     private string _message = "The agent is not running.";
     private string? _job;
+    private bool _continue;
     private CancellationTokenSource? _cancel;
     private Task _run = Task.CompletedTask;
     private IPlaywright? _playwright;
@@ -31,6 +32,25 @@ public sealed class AgentRunner(IServiceScopeFactory scopes, ILogger<AgentRunner
     public AgentState State
     {
         get { lock (_stateLock) return new(_status, _message, _job, [.. _fields]); }
+    }
+
+    /// <summary>How long a confirmation may take after the agent pressed Submit, before the user is asked to look.</summary>
+    public TimeSpan ConfirmTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>The user finished what the agent was waiting for.</summary>
+    public void Continue()
+    {
+        lock (_stateLock) _continue = _status == AgentStatus.NeedsYou;
+    }
+
+    public bool TakeContinue()
+    {
+        lock (_stateLock)
+        {
+            var was = _continue;
+            _continue = false;
+            return was;
+        }
     }
 
     /// <param name="jobUrl">The application page.</param>
@@ -76,7 +96,13 @@ public sealed class AgentRunner(IServiceScopeFactory scopes, ILogger<AgentRunner
 
     public void Report(FieldResult field)
     {
-        lock (_stateLock) _fields.Add(field);
+        lock (_stateLock)
+        {
+            // A page can be filled in again after the user clicked Continue.
+            var known = _fields.FindIndex(f => f.Page == field.Page && f.Label == field.Label);
+            if (known >= 0) _fields[known] = field;
+            else _fields.Add(field);
+        }
     }
 
     private async Task RunAsync(string jobUrl, (string Name, byte[] File)? tailored, AgentJob? job, CancellationToken ct)
@@ -96,17 +122,32 @@ public sealed class AgentRunner(IServiceScopeFactory scopes, ILogger<AgentRunner
             var db = scope.ServiceProvider.GetRequiredService<JobAgentDb>();
             var profile = await db.Profiles.AsNoTracking().SingleAsync(ct);
             if (tailored is { } resume) (profile.ResumeName, profile.ResumeFile) = (resume.Name, resume.File);
+            SiteAddress.TryGetSite(jobUrl, out var site);
+            var real = job is null ? null : await db.Jobs.Include(j => j.Source).SingleAsync(j => j.Id == job.Id, ct);
             var agent = new FormAgent(page, scope.ServiceProvider.GetRequiredService<VaultService>(),
-                profile, await db.Answers.AsNoTracking().ToListAsync(ct), this) { AllowSignIn = job is null };
+                profile, await db.Answers.AsNoTracking().ToListAsync(ct), this)
+            {
+                AllowSignIn = real is null || real.Source!.Feed == FeedType.Workday,
+                Decide = real is null ? null : (form, token) => scope.ServiceProvider.GetRequiredService<DecisionService>().DecideAsync(
+                    new(real.Url, real.Score ?? 0, tailored is not null, form.Unanswered, form.Sensitive, form.RobotCheck), token, startedByUser: true),
+                BeforeSubmit = real is null ? null : async () =>
+                {
+                    real.SubmitPressedAt = DateTimeOffset.UtcNow;
+                    db.Activity.Add(new ActivityEntry { At = DateTimeOffset.UtcNow, Action = "Submit pressed by agent", Site = site, Detail = real.Title });
+                    await db.SaveChangesAsync(CancellationToken.None);
+                },
+            };
             await agent.RunAsync(jobUrl, ct);
 
-            SiteAddress.TryGetSite(jobUrl, out var site);
-            db.Activity.Add(new ActivityEntry { At = DateTimeOffset.UtcNow, Action = "Form filled", Site = site, Detail = "Waiting for your review, not submitted" });
+            db.Activity.Add(new ActivityEntry { At = DateTimeOffset.UtcNow, Action = "Form filled", Site = site, Detail = agent.PressedSubmit ? "Sent by the agent under your rules" : "Waiting for your review, not submitted" });
             await db.SaveChangesAsync(ct);
             if (job is null) return;
 
             filled = true;
-            await agent.WaitForSentAsync(ct);
+            var sent = agent.WaitForSentAsync(ct);
+            if (agent.PressedSubmit && await Task.WhenAny(sent, Task.Delay(ConfirmTimeout, ct)) != sent)
+                Report(AgentStatus.NeedsYou, "The agent pressed Submit, but the site did not confirm it. Please check the page in Chrome. The agent keeps watching for the confirmation.");
+            await sent;
             // Saved even if the user stops the agent now, so that the same job is never applied for twice.
             await scope.ServiceProvider.GetRequiredService<JobSearchService>().SetStatusAsync(job.Id, JobStatus.Applied, CancellationToken.None, byAgent: true);
             db.Activity.Add(new ActivityEntry { At = DateTimeOffset.UtcNow, Action = "Application sent", Site = site, Detail = job.Title[..Math.Min(job.Title.Length, 300)] });

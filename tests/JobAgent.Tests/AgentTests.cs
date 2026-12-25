@@ -14,33 +14,33 @@ using Microsoft.Playwright;
 
 namespace JobAgent.Tests;
 
-/// <summary>Runs the real agent in hidden Chrome against the practice site, with dummy details.</summary>
-public sealed class AgentTests : IAsyncLifetime, IAgentProgress
+/// <summary>Starts the practice site, a temporary database and hidden Chrome, with dummy details.</summary>
+public abstract class AgentTestBase : IAsyncLifetime, IAgentProgress
 {
-    private const string Password = "dummy-Practice-1!";
-    private readonly string _id = Guid.NewGuid().ToString("N");
-    private readonly PracticeSite _site = new() { ExpectedPassword = Password };
-    private readonly ConcurrentQueue<(AgentStatus Status, string Message)> _log = new();
-    private readonly ConcurrentQueue<FieldResult> _fields = new();
-    private readonly UserProfile _profile = new()
+    protected const string Password = "dummy-Practice-1!";
+    protected readonly string _id = Guid.NewGuid().ToString("N");
+    protected readonly PracticeSite _site = new() { ExpectedPassword = Password };
+    protected readonly ConcurrentQueue<(AgentStatus Status, string Message)> _log = new();
+    protected readonly ConcurrentQueue<FieldResult> _fields = new();
+    protected readonly UserProfile _profile = new()
     {
         FirstName = "Dummy", LastName = "Person", Email = "dummy@example.com", Phone = "0000000000", City = "Pune", Country = "India",
         CurrentTitle = "Tester", CurrentCompany = "Example Ltd", YearsExperience = "4", ResumeName = "dummy.pdf", ResumeFile = "%PDF-dummy"u8.ToArray(),
     };
-    private readonly List<SavedAnswer> _answers =
+    protected readonly List<SavedAnswer> _answers =
     [
         Answer("What is your notice period?", "30 days"),
         Answer("Are you willing to relocate", "Yes"),
         Answer("What is your expected salary?", "Dummy amount"),
     ];
-    private WebApplication _web = null!;
-    private string _url = "";
-    private JobAgentDb _db = null!;
-    private WindowsSecretStore _secrets = null!;
-    private VaultService _vault = null!;
-    private IPlaywright _playwright = null!;
-    private IBrowser _browser = null!;
-    private IPage _page = null!;
+    protected WebApplication _web = null!;
+    protected string _url = "";
+    protected JobAgentDb _db = null!;
+    protected WindowsSecretStore _secrets = null!;
+    protected VaultService _vault = null!;
+    protected IPlaywright _playwright = null!;
+    protected IBrowser _browser = null!;
+    protected IPage _page = null!;
 
     public async Task InitializeAsync()
     {
@@ -76,21 +76,28 @@ public sealed class AgentTests : IAsyncLifetime, IAgentProgress
     }
 
     void IAgentProgress.Report(AgentStatus status, string message) => _log.Enqueue((status, message));
+    protected volatile bool _continue;
+    bool IAgentProgress.TakeContinue()
+    {
+        var was = _continue;
+        _continue = false;
+        return was;
+    }
     void IAgentProgress.Report(FieldResult field) => _fields.Enqueue(field);
 
-    private static SavedAnswer Answer(string question, string answer) =>
+    protected static SavedAnswer Answer(string question, string answer) =>
         new() { Question = question, QuestionKey = AnswerFinder.Simplify(question), Answer = answer };
 
-    private Task Approve(string password = Password) =>
+    protected Task Approve(string password = Password) =>
         _vault.AddAsync("Practice", _url, "dummy@example.com", password, approved: true);
 
-    private Task Run(string path = "/") =>
+    protected Task Run(string path = "/") =>
         new FormAgent(_page, _vault, _profile, _answers, this)
         {
             UserTimeout = TimeSpan.FromSeconds(15), PageTimeout = TimeSpan.FromSeconds(4),
         }.RunAsync(_url + path);
 
-    private async Task<string> Asked(Task run, string text)
+    protected async Task<string> Asked(Task run, string text)
     {
         var until = DateTime.UtcNow.AddSeconds(20);
         while (DateTime.UtcNow < until)
@@ -103,6 +110,22 @@ public sealed class AgentTests : IAsyncLifetime, IAgentProgress
         throw new TimeoutException($"The agent never asked about: {text}");
     }
 
+    protected async Task OpenForm(string name)
+    {
+        await _page.RouteAsync("**/acme/1/apply*", async r => await r.FulfillAsync(new()
+        {
+            ContentType = "text/html; charset=utf-8",
+            Body = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Forms", $"{name}.html")),
+        }));
+    }
+
+    protected FormAgent JobAgent() => new(_page, _vault, _profile, _answers, this) { PageTimeout = TimeSpan.FromSeconds(4), AllowSignIn = false };
+    protected FieldStatus StatusOf(string label) => _fields.Single(f => f.Label == label).Status;
+}
+
+/// <summary>Runs the real agent against the practice site and copies of Lever and Greenhouse forms.</summary>
+public sealed class AgentTests : AgentTestBase
+{
     private async Task CompletePersonalPage(Task run)
     {
         await Asked(run, "Voluntary Disclosures");
@@ -187,18 +210,6 @@ public sealed class AgentTests : IAsyncLifetime, IAgentProgress
         Assert.Equal("", await _page.Locator("input[type=password]").InputValueAsync());
     }
 
-    private async Task OpenForm(string name)
-    {
-        await _page.RouteAsync("**/acme/1/apply", async r => await r.FulfillAsync(new()
-        {
-            ContentType = "text/html; charset=utf-8",
-            Body = await File.ReadAllTextAsync(Path.Combine(AppContext.BaseDirectory, "Forms", $"{name}.html")),
-        }));
-    }
-
-    private FormAgent JobAgent() => new(_page, _vault, _profile, _answers, this) { PageTimeout = TimeSpan.FromSeconds(4), AllowSignIn = false };
-    private FieldStatus StatusOf(string label) => _fields.Single(f => f.Label == label).Status;
-
     [Fact]
     public async Task Fills_a_lever_form_and_notices_when_the_user_sends_it()
     {
@@ -261,7 +272,7 @@ public sealed class AgentTests : IAsyncLifetime, IAgentProgress
 
         var services = new ServiceCollection()
             .AddDbContext<JobAgentDb>(o => o.UseSqlServer(_db.Database.GetConnectionString()))
-            .AddSingleton<ISecretStore>(_secrets).AddSingleton(TimeProvider.System).AddScoped<VaultService>().AddScoped<JobSearchService>();
+            .AddSingleton<ISecretStore>(_secrets).AddSingleton(TimeProvider.System).AddScoped<VaultService>().AddScoped<JobSearchService>().AddScoped<DecisionService>();
         services.AddHttpClient<JobFeeds>();
         await using var provider = services.BuildServiceProvider();
         await using var runner = new AgentRunner(provider.GetRequiredService<IServiceScopeFactory>(), NullLogger<AgentRunner>.Instance) { Headless = true };

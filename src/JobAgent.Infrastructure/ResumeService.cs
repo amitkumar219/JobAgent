@@ -6,7 +6,10 @@ namespace JobAgent.Infrastructure;
 
 public record ResumePreview(List<string> Sent, List<string> Removed);
 public record TailoredSummary(int Id, int JobId,string Title, string Company, DateTimeOffset CreatedAt, bool Approved);
-public record TailoredView(int Id, string ResumeName, DateTimeOffset CreatedAt, DateTimeOffset? ApprovedAt, decimal CostUsd, ResumeDraft Draft);
+public record TailoredView(int Id, string ResumeName, DateTimeOffset CreatedAt, DateTimeOffset? ApprovedAt, decimal CostUsd, ResumeDraft Draft)
+{
+    public AtsScore? Ats => AtsScore.For(Draft);
+}
 public record JobResumeView(int JobId, string Title, string Company, string Url, TailoredView? Tailored);
 
 public class ResumeService(JobAgentDb db, ClaudeResumeWriter writer, TimeProvider clock)

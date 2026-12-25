@@ -84,6 +84,9 @@ namespace JobAgent.Infrastructure.Migrations
                     b.Property<int>("Id")
                         .HasColumnType("int");
 
+                    b.Property<bool>("Desktop")
+                        .HasColumnType("bit");
+
                     b.Property<bool>("Enabled")
                         .HasColumnType("bit");
 
@@ -119,6 +122,7 @@ namespace JobAgent.Infrastructure.Migrations
                         new
                         {
                             Id = 1,
+                            Desktop = true,
                             Enabled = false,
                             Hour = 9,
                             SendTo = "",
@@ -151,6 +155,9 @@ namespace JobAgent.Infrastructure.Migrations
                         .IsRequired()
                         .HasMaxLength(254)
                         .HasColumnType("nvarchar(254)");
+
+                    b.Property<bool>("Registered")
+                        .HasColumnType("bit");
 
                     b.Property<string>("Site")
                         .IsRequired()
@@ -212,6 +219,9 @@ namespace JobAgent.Infrastructure.Migrations
 
                     b.Property<int>("Status")
                         .HasColumnType("int");
+
+                    b.Property<DateTimeOffset?>("SubmitPressedAt")
+                        .HasColumnType("datetimeoffset");
 
                     b.Property<string>("Title")
                         .IsRequired()
@@ -292,8 +302,8 @@ namespace JobAgent.Infrastructure.Migrations
 
                     b.Property<string>("Token")
                         .IsRequired()
-                        .HasMaxLength(80)
-                        .HasColumnType("nvarchar(80)");
+                        .HasMaxLength(140)
+                        .HasColumnType("nvarchar(140)");
 
                     b.HasKey("Id");
 
@@ -366,6 +376,46 @@ namespace JobAgent.Infrastructure.Migrations
                             Feed = 0,
                             Name = "Rubrik",
                             Token = "rubrik"
+                        },
+                        new
+                        {
+                            Id = 9,
+                            Enabled = true,
+                            Feed = 2,
+                            Name = "NVIDIA",
+                            Token = "nvidia.wd5/NVIDIAExternalCareerSite"
+                        },
+                        new
+                        {
+                            Id = 10,
+                            Enabled = true,
+                            Feed = 2,
+                            Name = "Salesforce",
+                            Token = "salesforce.wd12/External_Career_Site"
+                        },
+                        new
+                        {
+                            Id = 11,
+                            Enabled = true,
+                            Feed = 2,
+                            Name = "Adobe",
+                            Token = "adobe.wd5/external_experienced"
+                        },
+                        new
+                        {
+                            Id = 12,
+                            Enabled = true,
+                            Feed = 2,
+                            Name = "Mastercard",
+                            Token = "mastercard.wd1/CorporateCareers"
+                        },
+                        new
+                        {
+                            Id = 13,
+                            Enabled = true,
+                            Feed = 4,
+                            Name = "Bosch",
+                            Token = "BoschGroup"
                         });
                 });
 
@@ -412,6 +462,9 @@ namespace JobAgent.Infrastructure.Migrations
 
                     b.Property<DateTimeOffset?>("LastCheckedAt")
                         .HasColumnType("datetimeoffset");
+
+                    b.Property<double?>("LearnedQuality")
+                        .HasColumnType("float");
 
                     b.Property<string>("Locations")
                         .IsRequired()

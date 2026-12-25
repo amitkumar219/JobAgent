@@ -60,7 +60,12 @@ export function RulesPage() {
               onChange={(e) => setSettings({ ...settings, autoSubmit: e.target.checked })} />
             Submit strong matches without asking me
           </label>
-          <p className="hint">Not used yet. Greenhouse and Lever forms check for robots when they are sent, so you always press Submit yourself.</p>
+          <p className="hint">
+            When this is on, the agent sends an application by itself only if you approved a tailored resume for the job, every
+            required question is answered, the agent met no salary or legal question, the match is high enough and the site has no robot
+            check. Greenhouse, Lever and Ashby check for robots, so there you press Submit. On Workday, the site may fill in
+            your work history from the resume, and you would not see it before it is sent.
+          </p>
           <div className="grid">
             <label>
               Minimum match (%)

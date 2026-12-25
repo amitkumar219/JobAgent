@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
-import { api, messageOf, type Alerts, type Search, type Source } from './api'
+import { api, messageOf, type Alerts, type AppSettings, type Learning, type Search, type Source } from './api'
 
 /** Runs an action for one card and shows its result inside that card. */
 function useResult() {
@@ -26,7 +26,9 @@ export function SearchPage() {
     <>
       <h1>Job search</h1>
       <SearchCard />
+      <LearningCard />
       <SourcesCard />
+      <AppCard />
       <AlertsCard />
     </>
   )
@@ -110,7 +112,7 @@ function SourcesCard() {
         </label>
       ))}
       <form onSubmit={add}>
-        <p className="hint">Add any company whose job pages are on Greenhouse or Lever.</p>
+        <p className="hint">Add any company whose job pages are on Workday, Greenhouse, Lever, Ashby or SmartRecruiters. Workday and SmartRecruiters are searched with your first 5 job titles.</p>
         <div className="grid">
           <label>
             Company name
@@ -118,12 +120,75 @@ function SourcesCard() {
           </label>
           <label>
             Job page address
-            <input required type="url" placeholder="https://jobs.lever.co/company" value={entry.url}
+            <input required type="url" placeholder="https://company.wd5.myworkdayjobs.com/Careers" value={entry.url}
               onChange={(e) => setEntry({ ...entry, url: e.target.value })} />
           </label>
         </div>
         <button className="primary" disabled={busy}>Add company</button>
       </form>
+      {view}
+    </section>
+  )
+}
+
+function LearningCard() {
+  const [learning, setLearning] = useState<Learning>()
+  const { run, view } = useResult()
+  useEffect(() => void run(async () => setLearning(await api<Learning>('/learning')), ''), [])
+  return (
+    <section className="card">
+      <h2>What the match score learns</h2>
+      {learning && (
+        <ul>
+          <li>
+            {learning.comparesResume ? 'Your resume is compared with every job.' : 'Save your resume on the Profile page, so jobs can be compared with it.'}
+          </li>
+          <li>
+            {learning.liked < learning.needed || learning.hidden < learning.needed
+              ? `Learning from your choices starts at ${learning.needed} jobs saved or applied for and ${learning.needed} hidden. So far: ${learning.liked} and ${learning.hidden}.`
+              : learning.active
+                ? `Your choices are used. The model picks the job you like ${Math.round((learning.quality ?? 0) * 100)}% of the time when shown one you like and one you hid.`
+                : 'Your choices do not show a clear pattern yet, so they are not used. This is checked again with every job check.'}
+          </li>
+        </ul>
+      )}
+      <p className="hint">Each can move a score by up to 10 points. This runs on your computer and sends nothing.</p>
+      {view}
+    </section>
+  )
+}
+
+function AppCard() {
+  const [app, setApp] = useState<AppSettings>()
+  const { run, busy, view } = useResult()
+  useEffect(() => void run(async () => setApp(await api<AppSettings>('/app')), ''), [])
+  const save = (next: AppSettings) => run(async () => setApp(await api<AppSettings>('/app', 'PUT', next)), 'Saved.')
+  function stop() {
+    if (confirm('Stop Job Agent? Job checks and emails stop until you start it again.'))
+      void run(() => api('/app/stop', 'POST'), 'Job Agent has stopped. You can close this page.')
+  }
+  return (
+    <section className="card">
+      <h2>On this computer</h2>
+      {app && (
+        <>
+          <label className="check">
+            <input type="checkbox" checked={app.autoStart} disabled={busy} onChange={(e) => save({ ...app, autoStart: e.target.checked })} />
+            Start Job Agent when I sign in to Windows
+          </label>
+          <p className="hint">It runs hidden and checks for jobs every 6 hours. Open this address any time to see it.</p>
+          <label className="check">
+            <input type="checkbox" checked={app.desktop} disabled={busy} onChange={(e) => save({ ...app, desktop: e.target.checked })} />
+            Show a Windows notification for new matches
+          </label>
+          <div className="actions">
+            <button disabled={busy} onClick={() => run(() => api('/alerts/desktop-test', 'POST'), 'Sent. If nothing appears, check Notifications in Windows Settings.')}>
+              Test notification
+            </button>
+            <button className="danger" disabled={busy} onClick={stop}>Stop Job Agent</button>
+          </div>
+        </>
+      )}
       {view}
     </section>
   )

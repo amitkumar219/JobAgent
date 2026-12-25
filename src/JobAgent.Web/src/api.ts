@@ -5,6 +5,7 @@ export interface Account {
   loginEmail: string
   approvedAt: string
   lastUsedAt: string | null
+  registered: boolean
 }
 export interface Settings {
   autoSubmit: boolean
@@ -73,6 +74,18 @@ export interface Source {
   enabled: boolean
   lastError: string | null
 }
+export interface Learning {
+  liked: number
+  hidden: number
+  needed: number
+  active: boolean
+  quality: number | null
+  comparesResume: boolean
+}
+export interface AppSettings {
+  autoStart: boolean
+  desktop: boolean
+}
 export interface Alerts {
   enabled: boolean
   hour: number
@@ -98,6 +111,7 @@ export interface ApplyPlan {
   tailored: boolean
   problems: string[]
   notes: string[]
+  account: { site: string; email: string; saved: boolean; registered: boolean } | null
 }
 export interface TailoredSummary {
   id: number
@@ -126,6 +140,7 @@ export interface JobResume {
     createdAt: string
     approvedAt: string | null
     costUsd: number
+    ats: { before: number; after: number } | null
     draft: {
       summary: DraftText | null
       skills: string[]

@@ -1,0 +1,98 @@
+<!doctype html>
+<!-- Made for tests. Follows the structure of a real Workday application: names, layered buttons and lists. -->
+<html><head><title>Workday copy</title><style>
+  .layer { position: relative; display: inline-block } .layer [role=button] { position: absolute; inset: 0 }
+  .trap { position: absolute; width: 1px; height: 1px; overflow: hidden }
+</style></head><body>
+<div data-automation-id="header"><button data-automation-id="utilityButtonSignIn" onclick="window.wrongButton = true">Sign In</button></div>
+<h2 data-automation-id="jobTitleHeading">Software Engineer</h2>
+<ol><li data-automation-id="progressBarActiveStep"></li></ol>
+<div id="app"></div>
+<script>
+const query = new URLSearchParams(location.search), app = document.getElementById('app')
+const accounts = {}, answers = {}
+window.log = { created: 0, signIns: 0, submits: 0, answers }
+if (query.has('exists')) accounts['dummy@example.com'] = 'another-password'
+let confirmed = !query.has('confirm')
+const step = (n, name) => { document.querySelector('[data-automation-id=progressBarActiveStep]').innerHTML = `<label>current step ${n} of 6</label><label>${name}</label>` }
+const box = (id, label, inner) => `<div data-automation-id="formField-${id}"><label for="${id}">${label}</label><div>${inner}</div></div>`
+const text = (id, label, type = 'text') => box(id, label, `<input id="${id}" type="${type}" data-automation-id="${id.replace('input-', '')}" aria-required="${label.includes('*')}">`)
+const layered = (id, label) => `<div class="layer"><button type="submit" aria-hidden="true" tabindex="-2" data-automation-id="${id}">${label}</button><div role="button" aria-label="${label}" data-automation-id="click_filter"></div></div>`
+const trap = '<div class="trap"><label for="site">Enter website. This input is for robots only</label><input id="site" name="website" data-automation-id="beecatcher"></div>'
+const val = (id) => document.querySelector(`[data-automation-id="${id}"]`).value
+const fail = (message) => { document.getElementById('error').innerHTML = `<div data-automation-id="errorMessage" role="alert">${message}</div>` }
+
+function check() {
+  step(1, 'Create Account/Sign In')
+  app.innerHTML = '<h2>Security Check</h2><div id="cloudflare_error" data-automation-id="cloudflare_error">Checking</div><input type="hidden" name="cf-turnstile-response">'
+}
+function createAccount() {
+  step(1, 'Create Account/Sign In')
+  app.innerHTML = `<h2>Create Account</h2><div id="error"></div><form onsubmit="return false">${text('email', 'Email Address*')}${text('password', 'Password*', 'password')}${text('verifyPassword', 'Verify New Password*', 'password')}
+    <div data-automation-id="formField-"><input id="terms" type="checkbox" data-automation-id="createAccountCheckbox"><label for="terms">I acknowledge and agree to the Candidate Privacy Notice</label></div>
+    <div data-automation-id="formField-news"><input id="news" type="checkbox"><label for="news">I agree to receive marketing emails</label></div>${layered('createAccountSubmitButton', 'Create Account')}${trap}</form>
+    <div>Already have an account?<button data-automation-id="signInLink">Sign In</button></div>`
+  app.querySelector('[data-automation-id=signInLink]').onclick = signIn
+  app.querySelector('[role=button]').onclick = () => {
+    const email = val('email'), password = val('password')
+    if (val('beecatcher') || !document.getElementById('terms').checked || document.getElementById('news').checked || password !== val('verifyPassword')) return fail('Please check the form.')
+    if (accounts[email]) return fail('An account already exists for this email address.')
+    accounts[email] = password; log.created++
+    setTimeout(query.has('confirm') ? signIn : autofill, 300)
+  }
+}
+function signIn() {
+  step(1, 'Create Account/Sign In')
+  app.innerHTML = `<h2>Sign In</h2><div id="error"></div><form onsubmit="return false">${text('email', 'Email Address*')}${text('password', 'Password*', 'password')}${layered('signInSubmitButton', 'Sign In')}${trap}</form>
+    <div>Don't have an account yet?<button data-automation-id="createAccountLink">Create Account</button></div>`
+  app.querySelector('[data-automation-id=createAccountLink]').onclick = createAccount
+  app.querySelector('[role=button]').onclick = () => {
+    log.signIns++
+    if (accounts[val('email')] !== val('password') || !confirmed) return fail('Wrong email or password, or the account is not confirmed.')
+    setTimeout(autofill, 300)
+  }
+}
+// The buttons of a page appear before its questions, as on the real site.
+function page(n, name, fields, next, button = 'Save and Continue') {
+  step(n, name)
+  app.innerHTML = `<h2>${name}</h2><div id="fields"></div><button data-automation-id="pageFooterNextButton">${button}</button>`
+  setTimeout(() => { document.getElementById('fields').innerHTML = fields; wire() }, 250)
+  app.querySelector('[data-automation-id=pageFooterNextButton]').onclick = () => {
+    app.querySelectorAll('#fields input:not([type=file])').forEach((e) => { answers[e.id] = e.type === 'checkbox' ? e.checked : e.value })
+    app.querySelectorAll('button[aria-haspopup]').forEach((e) => { answers[e.id] = e.innerText })
+    next()
+  }
+}
+const menu = (id, label, options) => box(id, label, `<button type="button" id="${id}" aria-haspopup="listbox" aria-label="${label}" data-options="${options}">Select One</button>`)
+function wire() {
+  for (const b of app.querySelectorAll('button[aria-haspopup]')) b.onclick = () => {
+    const list = document.createElement('ul'); list.setAttribute('role', 'listbox')
+    for (const o of b.dataset.options.split('|')) { const li = document.createElement('li'); li.setAttribute('role', 'option'); li.textContent = o; li.onclick = () => { b.textContent = o; list.remove() }; list.append(li) }
+    document.body.append(list)
+  }
+  const source = document.getElementById('source')
+  if (source) source.onkeydown = (e) => {
+    if (e.key !== 'Enter') return
+    const li = document.createElement('div'); li.setAttribute('role', 'option'); li.textContent = 'Company Website'
+    li.onclick = () => { const chosen = document.createElement('li'); chosen.dataset.automationId = 'selectedItem'; chosen.textContent = li.textContent; source.parentElement.append(chosen); answers.chosenSource = li.textContent; source.value = ''; li.remove() }
+    document.body.append(li)
+  }
+  const file = document.getElementById('resume')
+  if (file) file.onchange = () => { const name = file.files[0].name; setTimeout(() => { answers.resume = name; file.parentElement.innerHTML = `<div data-automation-id="file-upload-item">${name}</div>` }, 600) }
+}
+const autofill = () => page(2, 'Autofill with Resume', '<div><input id="resume" type="file" data-automation-id="file-upload-input-ref"></div>', information, 'Continue')
+const information = () => page(3, 'My Information',
+  box('source', 'How Did You Hear About Us?*', '<div data-automation-id="multiSelectContainer"><input id="source" data-automation-id="searchBox" placeholder="Search"></div>') +
+  menu('country', 'Country*', 'British Indian Ocean Territory|India|Singapore') + text('name--legalName--firstName', 'Given Name(s)*') + text('name--legalName--lastName', 'Family Name*') + text('phone', 'Phone Number*'), questions)
+const questions = () => page(4, 'Application Questions', menu('relocate', 'Are you willing to relocate?*', 'Yes|No') + (query.has('salary') ? text('salary', 'What is your expected salary?*') : ''), query.has('personal') ? personal : review)
+const personal = () => page(5, 'Voluntary Disclosures', '<label><input id="agree" type="checkbox">I accept the terms*</label>', review)
+const review = () => page(6, 'Review', '<p>Please review your application.</p>', () => {
+  log.submits++
+  if (query.has('silent')) { app.innerHTML = '<h2>Something went wrong</h2>'; return }
+  setTimeout(() => { app.innerHTML = '<h2>Application Submitted</h2><p>Thank you for applying.</p>' }, 300)
+}, 'Submit')
+window.confirmEmail = () => { confirmed = true }
+window.start = createAccount
+query.has('check') ? check() : createAccount()
+if (query.has('robot')) document.head.append(Object.assign(document.createElement('script'), { type: 'text/plain', src: 'https://www.recaptcha.net/recaptcha/api.js' }))
+</script></body></html>

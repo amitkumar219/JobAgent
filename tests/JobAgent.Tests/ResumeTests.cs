@@ -267,7 +267,7 @@ public sealed class ResumeServiceTests : HttpMessageHandler, IAsyncLifetime
     [Fact]
     public async Task Apply_plan_uses_database_facts_and_stops_a_second_application()
     {
-        var applying = new ApplyService(_db, new DecisionService(_db, TimeProvider.System), _service);
+        var applying = new ApplyService(_db, new DecisionService(_db, TimeProvider.System), _service, new VaultService(_db, _secrets, TimeProvider.System));
         var plan = (await applying.PlanAsync(_job))!;
         Assert.Equal((false, "cv.docx"), (plan.Tailored, plan.ResumeName));
         Assert.Empty(plan.Problems);
@@ -289,6 +289,45 @@ public sealed class ResumeServiceTests : HttpMessageHandler, IAsyncLifetime
         await _db.Jobs.ExecuteUpdateAsync(j => j.SetProperty(x => x.ClosedAt, DateTimeOffset.Now));
         Assert.Contains("closed", (await Assert.ThrowsAsync<UserInputException>(() => applying.StartAsync(_job))).Message);
         Assert.Null(await applying.PlanAsync(999));
+
+        // A job that the agent may already have sent is blocked until the user says what happened.
+        await _db.Jobs.ExecuteUpdateAsync(j => j.SetProperty(x => x.ClosedAt, (DateTimeOffset?)null).SetProperty(x => x.SubmitPressedAt, DateTimeOffset.Now));
+        Assert.Contains("pressed Submit", Assert.Single((await applying.PlanAsync(_job))!.Problems));
+        _db.ChangeTracker.Clear();
+        await new JobSearchService(_db, null!, TimeProvider.System).SetStatusAsync(_job, JobStatus.Saved);
+        Assert.Empty((await applying.PlanAsync(_job))!.Problems);
+    }
+
+    [Fact]
+    public async Task Workday_jobs_need_an_approved_account()
+    {
+        var applying = new ApplyService(_db, new DecisionService(_db, TimeProvider.System), _service, new VaultService(_db, _secrets, TimeProvider.System));
+        var source = await _db.Sources.SingleAsync(s => s.Name == "Adobe");
+        const string page = "https://adobe.wd5.myworkdayjobs.com/external_experienced/job/Noida/Engineer_R1";
+        var job = new Job { SourceId = source.Id, ExternalId = "R1", Title = "Engineer", Location = "Noida", Url = page, Description = "" };
+        _db.Jobs.Add(job);
+        await _db.SaveChangesAsync();
+
+        var email = await _db.Profiles.Select(p => p.Email).SingleAsync();
+        Assert.Equal(new ApplyAccount("https://adobe.wd5.myworkdayjobs.com", email, false, false), (await applying.PlanAsync(job.Id))!.Account);
+        await Assert.ThrowsAsync<UserInputException>(() => applying.StartAsync(job.Id));
+        Assert.Empty(await _db.Accounts.ToListAsync());
+
+        Assert.Equal(page + "/apply/autofillWithResume", (await applying.StartAsync(job.Id, approveAccount: true))!.Url);
+        Assert.False((await _db.Accounts.SingleAsync()).Registered);
+        Assert.NotNull(await applying.StartAsync(job.Id));
+        Assert.Single(await _db.Accounts.ToListAsync());
+    }
+
+    [Fact]
+    public void Ats_score_counts_requirements_and_keywords()
+    {
+        ResumeDraft Draft(int total, int before, int after, params DraftRequirement[] needs) => new(null, [], [], [.. needs], [], [], total, before, after);
+        var shown = new DraftRequirement("C#", true, "Built APIs");
+        var niceMissing = new DraftRequirement("Go", false, null);
+        Assert.Equal(new AtsScore(58, 78), AtsScore.For(Draft(10, 5, 9, shown, niceMissing)));
+        Assert.Equal(new AtsScore(67, 67), AtsScore.For(Draft(0, 0, 0, shown, niceMissing)));
+        Assert.Null(AtsScore.For(Draft(0, 0, 0)));
     }
 
     [Theory]
@@ -296,8 +335,20 @@ public sealed class ResumeServiceTests : HttpMessageHandler, IAsyncLifetime
     [InlineData(FeedType.Lever, "acme", "../other", null)]
     [InlineData(FeedType.Lever, "acme/evil", "1", null)]
     [InlineData(FeedType.Greenhouse, "acme", "1&for=other", null)]
+    [InlineData(FeedType.Ashby, "Acme", "12-ab", "https://jobs.ashbyhq.com/Acme/12-ab/application")]
     public void Form_addresses_are_built_only_from_safe_parts(FeedType feed, string token, string id, string? expected) =>
-        Assert.Equal(expected, ApplyAddress.For(new JobSource { Name = "Acme", Feed = feed, Token = token }, id));
+        Assert.Equal(expected, ApplyAddress.For(new JobSource { Name = "Acme", Feed = feed, Token = token }, id, ""));
+
+    [Theory]
+    [InlineData(FeedType.Workday, "acme.wd5/Jobs", "https://acme.wd5.myworkdayjobs.com/Jobs/job/Pune/A_1", "/apply/autofillWithResume")]
+    [InlineData(FeedType.Workday, "acme.wd5/Jobs", "https://acme.wd5.myworkdayjobs.com/Jobs/job/../../Other/job/A_1", null)]
+    [InlineData(FeedType.Workday, "acme.wd5/Jobs", "https://evil.wd5.myworkdayjobs.com/Jobs/job/Pune/A_1", null)]
+    [InlineData(FeedType.Workday, "acme.wd5/Jobs", "https://acme.wd5.myworkdayjobs.com/Jobs/job/A_1?next=x", null)]
+    [InlineData(FeedType.SmartRecruiters, "Acme", "https://jobs.smartrecruiters.com/Acme/123-engineer", "?oga=true")]
+    [InlineData(FeedType.SmartRecruiters, "Acme", "https://jobs.smartrecruiters.com/Other/123-engineer", null)]
+    public void Form_addresses_stay_on_the_company_site(FeedType feed, string token, string url, string? end) =>
+        Assert.Equal(end is null ? null : url + end, ApplyAddress.For(new JobSource { Name = "Acme", Feed = feed, Token = token }, "1", url));
+
     [Theory]
     [InlineData("max_tokens", "too long")]
     [InlineData("refusal", "could not write")]

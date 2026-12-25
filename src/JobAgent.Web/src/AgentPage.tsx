@@ -9,6 +9,8 @@ const results = { Filled: 'Filled', AlreadyFilled: 'Already filled', NeedsYou: '
 export function AgentPage({ jobId, openResume }: { jobId?: number; openResume: (jobId: number) => void }) {
   const [plan, setPlan] = useState<ApplyPlan>()
   const [state, setState] = useState<AgentState>()
+  const [approveAccount, setApproveAccount] = useState(false)
+  const [newAccount, setNewAccount] = useState(false)
   const [securityCheck, setSecurityCheck] = useState(false)
   const [resumes, setResumes] = useState<TailoredSummary[]>([])
   const [resumeId, setResumeId] = useState('')
@@ -59,8 +61,8 @@ export function AgentPage({ jobId, openResume }: { jobId?: number; openResume: (
     <>
       <h1>Agent</h1>
       <p className="hint">
-        Opens Chrome and fills an application from your profile and saved answers. It never presses Submit. Works with
-        companies on Greenhouse and Lever. To start, click Apply next to a job.
+        Opens Chrome and fills an application from your profile and saved answers. You check it and press Submit, unless you
+        turned on automatic submit on the Rules page. To start, click Apply next to a job.
       </p>
       {error && <p role="alert">{error}</p>}
       {plan && (
@@ -73,7 +75,25 @@ export function AgentPage({ jobId, openResume }: { jobId?: number; openResume: (
             Your details and resume are entered on the company's form, and some forms upload the resume at once. You check
             the form, complete what is missing and press Submit in Chrome.
           </p>
-          <button className="primary" disabled={busy || working || plan.problems.length > 0} onClick={() => send(`/jobs/${plan.jobId}/apply`)}>
+          {plan.account && (plan.account.saved ? (
+            <p>{plan.account.registered ? 'Signs in' : 'Creates your account'} at {plan.account.site} as {plan.account.email}, with the password in your vault.</p>
+          ) : (
+            <>
+              <p>
+                This company needs an account at {plan.account.site}. The agent can create one for {plan.account.email} with a new
+                random password, kept in your vault. If you already have an account there, add it on the Vault page instead.
+              </p>
+              <label className="check">
+                <input type="checkbox" checked={approveAccount} onChange={(e) => setApproveAccount(e.target.checked)} />
+                <span>
+                  Create this account for me. I have read the terms and privacy notice on
+                  the <a href={`${plan.account.site}`} target="_blank" rel="noreferrer">company site</a>, and the agent may accept them for me.
+                </span>
+              </label>
+            </>
+          ))}
+          <button className="primary" disabled={busy || working || plan.problems.length > 0 || (!!plan.account && !plan.account.saved && !approveAccount)}
+            onClick={() => send(`/jobs/${plan.jobId}/apply`, { approveAccount })}>
             Fill in the application
           </button>{' '}
           <button onClick={() => openResume(plan.jobId)}>{plan.tailored ? 'See tailored resume' : 'Tailor resume'}</button>
@@ -87,6 +107,7 @@ export function AgentPage({ jobId, openResume }: { jobId?: number; openResume: (
             <p>{state.message}</p>
             {waiting && <p>Check every answer in Chrome, then press Submit there. The agent notices the confirmation and records it.</p>}
           </div>
+          {state.status === 'NeedsYou' && <><button className="primary" disabled={busy} onClick={() => send('/agent/continue')}>Continue</button>{' '}</>}
           <button disabled={busy || state.status === 'Stopped'} onClick={() => send('/agent/stop')}>Stop and close browser</button>
           <ul>
             {state.fields.map((f, i) => (
@@ -117,7 +138,11 @@ export function AgentPage({ jobId, openResume }: { jobId?: number; openResume: (
           <input type="checkbox" checked={securityCheck} onChange={(e) => setSecurityCheck(e.target.checked)} />
           Include a security check, to see the agent pause for you
         </label>
-        <button className="primary" disabled={busy || working} onClick={() => send('/agent/practice', { securityCheck, resumeId: resumeId ? Number(resumeId) : null })}>
+        <label className="check">
+          <input type="checkbox" checked={newAccount} onChange={(e) => setNewAccount(e.target.checked)} />
+          Let the agent create a new account first
+        </label>
+        <button className="primary" disabled={busy || working} onClick={() => send('/agent/practice', { securityCheck, newAccount, resumeId: resumeId ? Number(resumeId) : null })}>
           Start practice
         </button>
       </section>
