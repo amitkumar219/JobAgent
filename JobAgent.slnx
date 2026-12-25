@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/JobAgent.Core/JobAgent.Core.csproj" />
+    <Project Path="src/JobAgent.Infrastructure/JobAgent.Infrastructure.csproj" />
+    <Project Path="src/JobAgent.Agent/JobAgent.Agent.csproj" />
+    <Project Path="src/JobAgent.Api/JobAgent.Api.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/JobAgent.Tests/JobAgent.Tests.csproj" />
+  </Folder>
+</Solution>

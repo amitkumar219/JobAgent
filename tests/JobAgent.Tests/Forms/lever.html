@@ -1,0 +1,42 @@
+<!-- A small local copy of how a Lever application form is built. Dummy content only. -->
+<h2>Backend Engineer</h2>
+<form id="application-form" onsubmit="return false">
+  <ul>
+    <li class="application-question"><div class="application-label">Which location are you applying for?<span> ✱</span></div>
+      <select name="opportunityLocationId" required><option value="">Select...</option><option value="1">Noida</option><option value="2">Mumbai</option></select></li>
+    <li class="application-question resume"><label><div class="application-label">Resume/CV <span>✱</span></div>
+      <a href="#">ATTACH RESUME/CV<input id="resume-upload-input" name="resume" type="file" style="opacity:0"></a>
+      <span class="resume-upload-working" style="display:none">Analyzing resume...</span></label></li>
+    <li class="application-question"><label><div class="application-label">Full name<span>✱</span></div><input name="name" required></label></li>
+    <li class="application-question"><label><div class="application-label">Email<span>✱</span></div><input name="email" type="email" required></label></li>
+    <li class="application-question"><label><div class="application-label">Current location <span>✱</span></div>
+      <input class="location-input" name="location" required><div class="dropdown-results"></div></label></li>
+    <li class="application-question"><label><div class="application-label">Current company</div><input name="org"></label></li>
+    <li class="application-question"><div class="application-label"><div class="text">Are you willing to relocate?<span>✱</span></div></div>
+      <ul><li><label><input type="radio" name="r1" value="Yes"><span>Yes</span></label></li><li><label><input type="radio" name="r1" value="No"><span>No</span></label></li></ul></li>
+    <li class="application-question"><div class="application-label"><div class="text">I identify my ethnicity as</div></div>
+      <ul><li><label><input type="checkbox" name="e" value="A"><span>A</span></label></li><li><label><input type="checkbox" name="e" value="B"><span>B</span></label></li></ul></li>
+  </ul>
+  <button id="btn-submit" type="button">Submit application</button>
+</form>
+<script>
+  const byName = (n) => document.querySelector(`[name=${n}]`)
+  // The site reads the resume and guesses, sometimes wrongly.
+  byName('resume').onchange = () => {
+    const busy = document.querySelector('.resume-upload-working')
+    busy.style.display = 'block'
+    setTimeout(() => { byName('name').value = 'Wrong Guess'; byName('org').value = 'Old Company'; busy.style.display = 'none' }, 1200)
+  }
+  const place = byName('location'), results = document.querySelector('.dropdown-results')
+  place.onkeyup = () => {
+    results.innerHTML = ''
+    if (place.value !== 'Pune') return
+    for (const text of ['Pune, Ohio, USA', 'Pune, Maharashtra, India']) {
+      const row = document.createElement('div')
+      row.textContent = text
+      row.onclick = () => { place.value = text; results.innerHTML = '' }
+      results.append(row)
+    }
+  }
+  document.querySelector('#btn-submit').onclick = () => { window.sent = true; history.pushState({}, '', '/acme/1/thanks') }
+</script>

@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Practice Company Careers</title>
+<style>
+  body { font: 16px/1.5 'Segoe UI', sans-serif; margin: 0; background: #eef1f6; color: #1b2230; }
+  header { background: #2b4a8b; color: #fff; padding: 14px 24px; }
+  header p { margin: 0; font-size: .9rem; }
+  main { max-width: 600px; margin: 24px auto; background: #fff; padding: 24px; border-radius: 8px; }
+  h1 { font-size: 1.1rem; margin: 0; } h2 { margin-top: 0; }
+  label, legend { display: block; font-weight: 600; margin-top: 14px; }
+  fieldset { border: 0; padding: 0; margin: 0; } fieldset label { display: inline-block; font-weight: 400; margin: 4px 16px 0 0; }
+  input:not([type=radio]):not([type=checkbox]), select { font: inherit; width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid #a9b2c3; border-radius: 4px; }
+  button { font: inherit; margin-top: 22px; padding: 10px 22px; border: 0; border-radius: 4px; background: #2b4a8b; color: #fff; cursor: pointer; }
+  dt { font-weight: 600; } dd { margin: 0 0 8px; } [role=alert] { color: #a3201a; }
+</style>
+</head>
+<body>
+<header><h1>Practice Company Careers</h1><p>A practice site on your computer. No real application is sent.</p></header>
+<main><form id="form" novalidate></form><p role="alert" id="error"></p></main>
+<script>
+const field = (id, label, type = 'text', more = 'required') =>
+  `<label for="${id}">${label}${more.includes('required') ? '<span>*</span>' : ''}</label><input id="${id}" name="${label}" data-automation-id="${id}" type="${type}" ${more}>`
+const select = (id, label, options) =>
+  `<label for="${id}">${label}<span>*</span></label><select id="${id}" name="${label}" data-automation-id="${id}" required><option value="">Select one</option>${options.map((o) => `<option>${o}</option>`).join('')}</select>`
+
+const pages = {
+  'Sign In': field('email', 'Email Address', 'email') + field('password', 'Password', 'password', 'required autocomplete="current-password"'),
+  'Security Check': field('code', 'Enter any 6 digits', 'text', 'required autocomplete="one-time-code" pattern="[0-9]{6}"'),
+  'My Information': field('legalNameSection_firstName', 'First Name') + field('legalNameSection_lastName', 'Last Name') +
+    field('contactEmail', 'Email', 'email') + field('phone-number', 'Phone Number', 'tel') +
+    field('addressSection_city', 'City') + select('country', 'Country', ['India', 'Singapore', 'United States of America']),
+  'My Experience': field('jobTitle', 'Job Title') + field('company', 'Company') + field('years', 'Years of Experience', 'number') +
+    field('file-upload-input-ref', 'Resume/CV', 'file'),
+  'Application Questions': field('q1', 'What is your notice period?') +
+    `<fieldset><legend>Are you willing to relocate?<span>*</span></legend>
+      <label><input type="radio" name="Relocate" value="Yes" required> Yes</label><label><input type="radio" name="Relocate" value="No"> No</label></fieldset>` +
+    field('q2', 'What is your expected salary?') + field('q3', 'How did you hear about us?', 'text', ''),
+  'Voluntary Disclosures': select('gender', 'Gender', ['Female', 'Male', 'Another', 'I do not wish to answer']) +
+    `<label><input type="checkbox" name="Terms" required> I accept the practice terms</label>`,
+  'Review': '',
+}
+const names = Object.keys(pages)
+const useCheck = new URLSearchParams(location.search).has('check')
+const form = document.getElementById('form'), error = document.getElementById('error')
+const answers = {}
+let current = 0
+
+function show() {
+  const name = names[current]
+  const button = name === 'Sign In' ? 'Sign In' : name === 'Review' ? 'Submit' : 'Next'
+  form.innerHTML = `<h2>${name}</h2>${pages[name]}<dl></dl><button data-automation-id="${button === 'Sign In' ? 'signInSubmitButton' : 'pageFooterNextButton'}">${button}</button>`
+  error.textContent = ''
+  if (name !== 'Review') return
+  for (const [question, answer] of Object.entries(answers)) {
+    const dt = document.createElement('dt'), dd = document.createElement('dd')
+    dt.textContent = question; dd.textContent = answer
+    form.querySelector('dl').append(dt, dd)
+  }
+}
+
+form.addEventListener('submit', async (event) => {
+  event.preventDefault()
+  if (!form.checkValidity()) { error.textContent = 'Please complete every field marked *.'; return }
+  const name = names[current], data = new FormData(form)
+  if (name === 'Sign In') {
+    const reply = await fetch('/login', { method: 'POST', body: JSON.stringify({ email: data.get('Email Address'), password: data.get('Password') }) })
+    if (!reply.ok) { error.textContent = 'Wrong email or password.'; return }
+    current += useCheck ? 1 : 2
+  } else if (name === 'Review') {
+    await fetch('/submit', { method: 'POST' })
+    form.innerHTML = '<h2>Practice finished</h2><p>You pressed Submit. No real application was sent.</p>'
+    return
+  } else {
+    if (name !== 'Security Check') for (const [key, value] of data) answers[key] = value instanceof File ? value.name : value
+    current++
+  }
+  show()
+})
+show()
+</script>
+</body>
+</html>

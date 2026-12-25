@@ -1,0 +1,7 @@
+bin/
+obj/
+.vs/
+node_modules/
+src/JobAgent.Api/wwwroot/
+*.user
+.env

@@ -1,0 +1,40 @@
+<!-- A small local copy of how a Greenhouse application form is built. Dummy content only. -->
+<h2>Apply for this job</h2>
+<form id="application-form" onsubmit="return false">
+  <label id="first_name-label" for="first_name">First Name<span aria-hidden="true">*</span></label><input id="first_name" aria-label="First Name" aria-required="true">
+  <label for="preferred_name">Preferred First Name</label><input id="preferred_name">
+  <div class="list" data-id="country" data-label="Country" data-options="British Indian Ocean Territory +246|India +91"></div>
+  <label for="phone">Phone<span>*</span></label><input id="phone" type="tel" aria-required="true">
+  <div role="group" aria-labelledby="upload-label-resume" aria-required="true" id="resume-box"><div id="upload-label-resume">Resume/CV<span>*</span></div>
+    <button type="button">Attach</button><label for="resume">Attach</label><input id="resume" type="file" style="opacity:0"></div>
+  <div role="group" aria-labelledby="upload-label-cover_letter" aria-required="false"><div id="upload-label-cover_letter">Cover Letter</div>
+    <label for="cover_letter">Attach</label><input id="cover_letter" type="file" style="opacity:0"></div>
+  <div class="list" data-id="question_1" data-label="Are you willing to relocate?" data-options="Yes|No"></div>
+  <div class="list" data-id="question_2" data-label="Do you need visa sponsorship?" data-options="Yes|No"></div>
+  <div class="list" data-id="gender" data-label="Gender" data-options="Male|Female|Decline to answer"></div>
+  <button type="submit">Submit application</button>
+</form>
+<script>
+  // A searchable list in the style of react-select: the input is narrow and the chosen value is shown beside it.
+  for (const box of document.querySelectorAll('.list')) {
+    const { id, label, options } = box.dataset
+    box.innerHTML = `<label id="${id}-label" for="${id}">${label}<span>*</span></label><div class="select__control"><span class="shown"></span>
+      <input id="${id}" role="combobox" aria-labelledby="${id}-label" aria-required="true" style="width:4px"></div><div class="menu"></div>
+      <input required tabindex="-1" aria-hidden="true">`
+    const input = box.querySelector('input'), menu = box.querySelector('.menu')
+    input.oninput = () => {
+      menu.innerHTML = ''
+      if (!input.value) return
+      for (const text of options.split('|').filter((o) => o.toLowerCase().includes(input.value.toLowerCase()))) {
+        const row = document.createElement('div')
+        row.setAttribute('role', 'option')
+        row.textContent = text
+        row.onclick = () => { Object.assign(box.querySelector('span[class]'), { className: 'select__single-value', textContent: text }); input.value = ''; menu.innerHTML = '' }
+        menu.append(row)
+      }
+    }
+  }
+  // After an upload the site shows the file name in place of the file box.
+  document.querySelector('#resume').onchange = (e) => { document.querySelector('#resume-box').innerHTML = `<p>${e.target.files[0].name}</p>` }
+  document.querySelector('form').onsubmit = () => { window.sent = true; document.body.innerHTML = '<h1>Thank you for applying</h1>'; return false }
+</script>
