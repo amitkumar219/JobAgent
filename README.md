@@ -58,7 +58,9 @@ company to company, so watch the first application at each one.
 
 ## Run
 
-Needs the .NET SDK, SQL Server LocalDB, Node.js and Google Chrome. Build the screens once, and again after changing them:
+Needs the .NET SDK, SQL Server LocalDB, Node.js and Google Chrome. The app has its own database server, so other projects
+are not affected. On a new computer, create it once with `sqllocaldb create JobAgent`. Start the app from your own terminal,
+not from inside another app, because that app may keep its own copy of the Windows settings. Build the screens once, and again after changing them:
 
 ```powershell
 npm --prefix src/JobAgent.Web install
